@@ -10,7 +10,7 @@ export {
 export const GAME_TITLE = 'RUXY';
 export const MAXL = 10;
 
-// Raju ke career stages (bina emojis ke, realistic color palette & home tier)
+// Career stages (home tier + wardrobe evolution)
 export const STAGES = [
   {
     id: 'beghar',
@@ -102,7 +102,7 @@ export const STAGES = [
   },
 ];
 
-// 10 Realistic Businesses (unique 3D architecture type, signboard tag & manager cost)
+// 10 Realistic Businesses
 export const BIZ = [
   {
     id: 'chai',
@@ -114,6 +114,7 @@ export const BIZ = [
     accent: '#f5d0a9',
     arch: 'stall',
     managerCost: 450,
+    rainBoost: true,
     desc: 'Garam cutting chai aur bun maska.',
   },
   {
@@ -126,6 +127,7 @@ export const BIZ = [
     accent: '#ffe1a8',
     arch: 'stall',
     managerCost: 2400,
+    rainBoost: true,
     desc: 'Taza samose, kachori aur chutney.',
   },
   {
@@ -138,6 +140,7 @@ export const BIZ = [
     accent: '#dceeff',
     arch: 'shop',
     managerCost: 15000,
+    rainBoost: false,
     desc: 'Mohalle ka bharosemand ration store.',
   },
   {
@@ -150,6 +153,7 @@ export const BIZ = [
     accent: '#ffd43b',
     arch: 'depot',
     managerCost: 1.2e5,
+    rainBoost: false,
     desc: 'Shehar bhar mein tez auto seva.',
   },
   {
@@ -162,6 +166,7 @@ export const BIZ = [
     accent: '#1f262e',
     arch: 'depot',
     managerCost: 9.5e5,
+    rainBoost: false,
     desc: 'AC cabs aur outstation booking.',
   },
   {
@@ -174,6 +179,7 @@ export const BIZ = [
     accent: '#ffe5d4',
     arch: 'restaurant',
     managerCost: 8e6,
+    rainBoost: true,
     desc: 'Fine dining family restaurant.',
   },
   {
@@ -186,6 +192,7 @@ export const BIZ = [
     accent: '#f08c2e',
     arch: 'factory',
     managerCost: 7e7,
+    rainBoost: false,
     desc: 'Bade paimane par industrial production.',
   },
   {
@@ -198,6 +205,7 @@ export const BIZ = [
     accent: '#e5dbff',
     arch: 'mall',
     managerCost: 6e8,
+    rainBoost: false,
     desc: 'Shopping, multiplex aur food court.',
   },
   {
@@ -210,6 +218,7 @@ export const BIZ = [
     accent: '#a8f0f0',
     arch: 'tower',
     managerCost: 5e9,
+    rainBoost: false,
     desc: 'Global software aur AI headquarters.',
   },
   {
@@ -222,6 +231,7 @@ export const BIZ = [
     accent: '#1d4ed8',
     arch: 'airport',
     managerCost: 5e10,
+    rainBoost: false,
     desc: 'Domestic aur international flights.',
   },
 ];
@@ -262,24 +272,233 @@ export const UPGRADES = [
   },
 ];
 
+// 1. Driveable Vehicles (Garage Progression)
+export const VEHICLES = [
+  {
+    id: 'cycle',
+    name: 'Desi Cycle',
+    tag: 'CYCLE',
+    cost: 400,
+    maxSpeed: 14.5,
+    boostSpeed: 18.5,
+    turnRate: 2.8,
+    color: '#ef4444',
+    accent: '#cbd5e1',
+    desc: 'Galiyon mein tez delivery ke liye sabse badiya.',
+  },
+  {
+    id: 'scooty',
+    name: 'City Scooty',
+    tag: 'SCOOTY',
+    cost: 6500,
+    maxSpeed: 19.5,
+    boostSpeed: 24.5,
+    turnRate: 2.5,
+    color: '#38bdf8',
+    accent: '#0f172a',
+    desc: 'Smooth pickup aur traffic ke beech tez ride.',
+  },
+  {
+    id: 'suv',
+    name: 'Thar-Style SUV',
+    tag: 'SUV',
+    cost: 2.5e5,
+    maxSpeed: 24.5,
+    boostSpeed: 31.0,
+    turnRate: 2.15,
+    color: '#1e293b',
+    accent: '#f59e0b',
+    desc: 'Bada road presence aur heavy torque.',
+  },
+  {
+    id: 'sports',
+    name: 'RUXY GT Coupe',
+    tag: 'SUPERCAR',
+    cost: 5e6,
+    maxSpeed: 32.0,
+    boostSpeed: 40.0,
+    turnRate: 2.35,
+    color: '#e11d48',
+    accent: '#fde047',
+    desc: 'Turbo nitro ke sath poore shehar ki sabse tez car.',
+  },
+];
+
+// 2. RUXY Sensex (Mini Stock Market)
+export const STOCKS = [
+  {
+    id: 'chaicorp',
+    ticker: 'CHAI',
+    name: 'ChaiCorp India',
+    basePrice: 120,
+    minPrice: 45,
+    maxPrice: 360,
+    volatility: 0.08,
+    color: '#f59e0b',
+  },
+  {
+    id: 'steelmax',
+    ticker: 'STEL',
+    name: 'SteelMax Infra',
+    basePrice: 680,
+    minPrice: 280,
+    maxPrice: 1950,
+    volatility: 0.11,
+    color: '#64748b',
+  },
+  {
+    id: 'skytech',
+    ticker: 'SKYT',
+    name: 'SkyTech AI',
+    basePrice: 2400,
+    minPrice: 900,
+    maxPrice: 7200,
+    volatility: 0.15,
+    color: '#38bdf8',
+  },
+  {
+    id: 'bharatair',
+    ticker: 'BAIR',
+    name: 'Bharat Air Lines',
+    basePrice: 8500,
+    minPrice: 3200,
+    maxPrice: 24000,
+    volatility: 0.13,
+    color: '#a855f7',
+  },
+];
+
+// 3. Festival & City Rush Events
+export const CITY_EVENTS = [
+  {
+    id: 'chai_rush',
+    title: 'Shaam ki Chai Rush',
+    desc: 'Saare food stalls aur businesses par 2x kamai!',
+    mult: 2,
+    duration: 45,
+    accent: '#f59e0b',
+    weather: 'clear',
+  },
+  {
+    id: 'monsoon_boom',
+    title: 'Monsoon Chai & Samosa Boom',
+    desc: 'Baarish shuru! Chai, Samosa aur Rasoi par 2.5x kamai.',
+    mult: 2.5,
+    rainOnlyFood: true,
+    duration: 50,
+    accent: '#38bdf8',
+    weather: 'rain',
+  },
+  {
+    id: 'diwali_mela',
+    title: 'RUXY Diwali Mela',
+    desc: 'Shehar mein festival dhamaka — 3x profit sab par!',
+    mult: 3,
+    duration: 40,
+    accent: '#facc15',
+    weather: 'clear',
+    fireworks: true,
+  },
+  {
+    id: 'investor_visit',
+    title: 'VIP Investor Visit',
+    desc: 'Bade investors shehar mein hain — 2.2x income boost!',
+    mult: 2.2,
+    duration: 45,
+    accent: '#34d399',
+    weather: 'clear',
+  },
+];
+
+// 4. Quick Delivery / Rush Job Templates
+export const DELIVERY_JOBS = [
+  {
+    id: 'park_chai',
+    title: 'Central Park Chai Order',
+    item: '10 Kulhad Chai',
+    target: { type: 'landmark', id: 'park' },
+    timeLimit: 32,
+    baseReward: 350,
+    ipsMult: 18,
+  },
+  {
+    id: 'chowk_snacks',
+    title: 'RUXY Chowk Samosa Parcel',
+    item: 'Garama-Garam Samose',
+    target: { type: 'landmark', id: 'chowk' },
+    timeLimit: 28,
+    baseReward: 420,
+    ipsMult: 20,
+  },
+  {
+    id: 'helipad_vip',
+    title: 'Skyline Helipad VIP Express',
+    item: 'VIP Executive Meal',
+    target: { type: 'landmark', id: 'helipad' },
+    timeLimit: 38,
+    baseReward: 750,
+    ipsMult: 28,
+  },
+  {
+    id: 'home_ration',
+    title: 'Home Colony Express Drop',
+    item: 'Kirana & Sweets Box',
+    target: { type: 'home' },
+    timeLimit: 30,
+    baseReward: 380,
+    ipsMult: 19,
+  },
+];
+
+// 5. Daily Login Streak Rewards (Day 1 to Day 7)
+export const DAILY_REWARDS = [
+  { day: 1, label: 'Starter Bonus', cash: 500, ipsMult: 15 },
+  { day: 2, label: 'Cash Boost', cash: 1500, ipsMult: 25 },
+  { day: 3, label: '2x Boost (2m)', cash: 2500, ipsMult: 30, boostSec: 120 },
+  { day: 4, label: 'Trader Pack', cash: 6000, ipsMult: 40 },
+  { day: 5, label: 'VIP Bonus', cash: 15000, ipsMult: 55 },
+  { day: 6, label: 'Mega Boost (3m)', cash: 35000, ipsMult: 70, boostSec: 180 },
+  { day: 7, label: 'Tycoon Jackpot', cash: 100000, ipsMult: 110, boostSec: 240 },
+];
+
+// 6. Lucky Spin Wheel Prizes
+export const SPIN_PRIZES = [
+  { id: 'cash_s', label: 'Small Cash', type: 'cash', base: 400, ipsMult: 18, color: '#334155' },
+  { id: 'boost_2x', label: '2x Income (2m)', type: 'boost', mult: 2, sec: 120, color: '#0284c7' },
+  { id: 'cash_m', label: 'Big Cash', type: 'cash', base: 1500, ipsMult: 45, color: '#15803d' },
+  { id: 'skill_up', label: 'Free Skill +1', type: 'skill', color: '#7c3aed' },
+  { id: 'boost_3x', label: '3x Turbo (90s)', type: 'boost', mult: 3, sec: 90, color: '#d97706' },
+  { id: 'jackpot', label: 'MEGA JACKPOT', type: 'cash', base: 5000, ipsMult: 120, color: '#be123c' },
+];
+
+// 7. Prestige / Empire Expansion Config
+export const PRESTIGE_MIN_TOTAL = 1e8; // ₹10 Cr par pehla Empire Expansion unlock
+export function calcPrestigeGain(totalEarned, currentShares = 0) {
+  if (totalEarned < PRESTIGE_MIN_TOTAL) return 0;
+  const raw = Math.floor(Math.pow(totalEarned / PRESTIGE_MIN_TOTAL, 0.42) * 2);
+  return Math.max(0, raw - currentShares);
+}
+
 // Milestone Missions
 export const MISSIONS = [
   { id: 'm1', title: 'Pehli Kamai', desc: '10 sikke jama karo.', type: 'coins', target: 10, reward: 150 },
   { id: 'm2', title: 'Nayi Shuruat', desc: 'Chai ka Thela kholo.', type: 'biz_lvl', biz: 0, target: 1, reward: 250 },
-  { id: 'm3', title: 'Karobar ka Vistar', desc: '3 alag businesses kholo.', type: 'owned', target: 3, reward: 2500 },
-  { id: 'm4', title: 'Auto Pilot', desc: 'Apna pehla Manager hire karo.', type: 'managers', target: 1, reward: 4000 },
-  { id: 'm5', title: 'VIP Briefcase', desc: 'Map par aane wala Golden Briefcase uthao.', type: 'briefcases', target: 1, reward: 8000 },
-  { id: 'm6', title: 'Strong Setup', desc: 'Kisi ek business ko Level 5 tak upgrade karo.', type: 'max_lvl', target: 5, reward: 25000 },
-  { id: 'm7', title: 'Crorepati Club', desc: 'Kul ₹1 Cr ki kamai puri karo.', type: 'total', target: 1e7, reward: 1.5e6 },
-  { id: 'm8', title: 'Shehar ka Malik', desc: 'Saare 10 businesses unlock karo.', type: 'owned', target: 10, reward: 2e9 },
+  { id: 'm3', title: 'Pehli Sawari', desc: 'Garage se apni pehli gaadi kharido.', type: 'vehicles', target: 1, reward: 1200 },
+  { id: 'm4', title: 'Express Delivery', desc: '3 rush deliveries time par puri karo.', type: 'deliveries', target: 3, reward: 3500 },
+  { id: 'm5', title: 'Karobar ka Vistar', desc: '3 alag businesses kholo.', type: 'owned', target: 3, reward: 2500 },
+  { id: 'm6', title: 'Auto Pilot', desc: 'Apna pehla Manager hire karo.', type: 'managers', target: 1, reward: 4000 },
+  { id: 'm7', title: 'VIP Briefcase', desc: 'Map par aane wala Golden Briefcase uthao.', type: 'briefcases', target: 1, reward: 8000 },
+  { id: 'm8', title: 'Strong Setup', desc: 'Kisi ek business ko Level 5 tak upgrade karo.', type: 'max_lvl', target: 5, reward: 25000 },
+  { id: 'm9', title: 'Crorepati Club', desc: 'Kul ₹1 Cr ki kamai puri karo.', type: 'total', target: 1e7, reward: 1.5e6 },
+  { id: 'm10', title: 'Shehar ka Malik', desc: 'Saare 10 businesses unlock karo.', type: 'owned', target: 10, reward: 2e9 },
 ];
 
 export function getBizCost(i, lvl) {
   return Math.ceil(BIZ[i].baseCost * Math.pow(1.52, lvl));
 }
 
-export function getBizIncome(i, lvl, profitLvl = 0) {
-  return BIZ[i].baseInc * lvl * (1 + profitLvl * 0.25);
+export function getBizIncome(i, lvl, profitLvl = 0, globalMult = 1) {
+  return BIZ[i].baseInc * lvl * (1 + profitLvl * 0.25) * globalMult;
 }
 
 export function getUpgradeCost(u, lvl) {

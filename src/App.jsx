@@ -13,6 +13,7 @@ import { sfx } from './sound.js';
 import { Icon, BizIcon, StageIcon, UpgradeIcon } from './icons.jsx';
 import CityMapSvg from './components/CityMapSvg.jsx';
 import MapModal from './components/MapModal.jsx';
+import PhoneOverlay from './components/PhoneOverlay.jsx';
 
 function formatClock(t) {
   const h = Math.floor(t) % 24;
@@ -54,6 +55,87 @@ function FullscreenSvg({ active }) {
   );
 }
 
+function PhoneSvg() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="6" y="2" width="12" height="20" rx="2.5" />
+      <line x1="11" y1="18" x2="13" y2="18" />
+    </svg>
+  );
+}
+
+function RainSvg() {
+  return (
+    <svg
+      width="15"
+      height="15"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M20 16.2A4.5 4.5 0 0 0 17.5 8h-1.8A7 7 0 1 0 4 14.9" />
+      <path d="M8 19v2" />
+      <path d="M12 17v4" />
+      <path d="M16 19v2" />
+    </svg>
+  );
+}
+
+function CarSvg() {
+  return (
+    <svg
+      width="19"
+      height="19"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M5 17h14v-5l-2-5H7l-2 5v5Z" />
+      <circle cx="7.5" cy="17.5" r="1.5" />
+      <circle cx="16.5" cy="17.5" r="1.5" />
+      <path d="M5 12h14" />
+    </svg>
+  );
+}
+
+function HornSvg() {
+  return (
+    <svg
+      width="20"
+      height="20"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M3 11v2a1 1 0 0 0 1 1h3l5 4V6l-5 4H4a1 1 0 0 0-1 1Z" />
+      <path d="M16 9a5 5 0 0 1 0 6" />
+      <path d="M19 6a9 9 0 0 1 0 12" />
+    </svg>
+  );
+}
+
 export default function App() {
   const host = useRef(null);
   const joy = useRef(null);
@@ -68,7 +150,7 @@ export default function App() {
   const [fls, setFls] = useState([]);
   const [knob, setKnob] = useState([0, 0]);
   const [joyActive, setJoyActive] = useState(false);
-  const [panel, setPanel] = useState(null); // null | 'map' | 'empire' | 'upgrades' | 'missions' | 'settings'
+  const [panel, setPanel] = useState(null); // null | 'phone' | 'map' | 'empire' | 'upgrades' | 'missions' | 'settings'
   const [selectedLoc, setSelectedLoc] = useState({ type: 'biz', index: 0 });
   const [confirmReset, setConfirmReset] = useState(false);
   const [isFs, setIsFs] = useState(false);
@@ -95,8 +177,11 @@ export default function App() {
     const onFsChange = () => setIsFs(!!document.fullscreenElement);
     const onKey = (e) => {
       if (!started) return;
+      if (e.target && ['INPUT', 'TEXTAREA'].includes(e.target.tagName)) return;
       if (e.code === 'KeyM') {
         setPanel((p) => (p === 'map' ? null : 'map'));
+      } else if (e.code === 'KeyP') {
+        setPanel((p) => (p === 'phone' ? null : 'phone'));
       } else if (e.code === 'Escape') {
         setPanel(null);
         setConfirmReset(false);
@@ -162,13 +247,14 @@ export default function App() {
   const n = s && s.near;
   const maxed = n && n.L >= MAXL;
   const isNight = s && (s.timeOfDay < 6 || s.timeOfDay > 18.5);
+  const isDriving = !!s?.vehicle?.driving;
   const joySprintBoost = Math.hypot(knob[0], knob[1]) > 0.93;
   const stagePct = s
     ? nx
       ? Math.min(100, ((s.total - st.req) / (nx.req - st.req)) * 100)
       : 100
     : 0;
-  const hasProgress = s && s.total > 0;
+  const hasProgress = s && (s.total > 0 || (s.prestige?.currentShares || 0) > 0);
 
   return (
     <>
@@ -181,7 +267,7 @@ export default function App() {
             <div className="splash-badge">3D OPEN CITY TYCOON</div>
             <h1 className="splash-logo">{GAME_TITLE}</h1>
             <p className="splash-sub">
-              Chhote thele se apna business empire khada karo. RUXY City ghumo, plots kharido aur top tycoon bano.
+              Chhote thele se apna business empire khada karo. RUXY City mein gaadi chalao, stocks trade karo aur top tycoon bano.
             </p>
 
             {hasProgress && (
@@ -225,7 +311,7 @@ export default function App() {
 
       {s && started && (
         <>
-          {/* ========== TOP-LEFT: GAME PROFILE & WALLET CAPSULE ========== */}
+          {/* ========== TOP-LEFT: GAME PROFILE, WALLET & MENU ========== */}
           <div className="hud-top-left">
             <div className="player-capsule">
               <div className="avatar-badge" style={{ borderColor: st.accent }}>
@@ -241,7 +327,12 @@ export default function App() {
                   </span>
                 </div>
                 <div className="capsule-sub">
-                  <span className="rank-name">{st.title}</span>
+                  <span className="rank-name">
+                    {st.title}
+                    {(s.prestige?.currentShares || 0) > 0 && (
+                      <em className="share-chip"> · {s.prestige.currentMult.toFixed(1)}x</em>
+                    )}
+                  </span>
                   <span className="rank-next">
                     {nx ? `${R(Math.max(0, nx.req - s.total))} to ${nx.title}` : 'Max Rank'}
                   </span>
@@ -250,15 +341,24 @@ export default function App() {
                   <div className="xp-bar" title="Career Progress">
                     <i style={{ width: stagePct + '%' }} />
                   </div>
-                  <div className="sta-bar" title="Sprint Stamina">
+                  <div className="sta-bar" title={isDriving ? 'Nitro Boost' : 'Sprint Stamina'}>
                     <i style={{ width: s.stamina + '%' }} className={s.sprinting ? 'draining' : ''} />
                   </div>
                 </div>
               </div>
             </div>
 
-            {/* Compact Game Menu Strip */}
+            {/* Compact Game Menu Strip (Phone + Empire + Skills + Missions) */}
             <div className="game-nav">
+              <button
+                className={'nav-pill phone-pill' + (panel === 'phone' ? ' active' : '')}
+                onClick={() => setPanel(panel === 'phone' ? null : 'phone')}
+                title="RUXY Phone (P)"
+              >
+                <PhoneSvg />
+                <span>Phone</span>
+                {s.phoneBadges > 0 && <em className="badge gold">{s.phoneBadges}</em>}
+              </button>
               <button
                 className={'nav-pill' + (panel === 'empire' ? ' active' : '')}
                 onClick={() => setPanel(panel === 'empire' ? null : 'empire')}
@@ -293,6 +393,13 @@ export default function App() {
                 onClick={() => game.current.toggleMute()}
               >
                 <Icon name={s.muted ? 'volumeOff' : 'volumeOn'} size={15} />
+              </button>
+              <button
+                className={'u-btn' + (s.weather?.isRaining ? ' active' : '')}
+                title="Baarish Toggle (R)"
+                onClick={() => game.current.toggleRain()}
+              >
+                <RainSvg />
               </button>
               <button
                 className="u-btn"
@@ -335,8 +442,61 @@ export default function App() {
             </button>
           </div>
 
-          {/* ========== TOP-CENTER: LIVE STATUS BANNERS ========== */}
+          {/* ========== TOP-CENTER: LIVE COMBO, EVENTS, DELIVERY & TOASTS ========== */}
           <div className="hud-center">
+            {s.combo?.count >= 2 && (
+              <div className="combo-pill">
+                <div className="combo-head">
+                  <b>COMBO x{s.combo.mult.toFixed(1)}</b>
+                  <span>{s.combo.count} streak</span>
+                </div>
+                <div className="combo-bar">
+                  <i style={{ width: s.combo.pct + '%' }} />
+                </div>
+              </div>
+            )}
+
+            {s.activeEvent && (
+              <div
+                className="event-pill"
+                style={{ borderColor: s.activeEvent.accent }}
+              >
+                <span
+                  className="ev-dot"
+                  style={{ background: s.activeEvent.accent }}
+                />
+                <span>
+                  <b>{s.activeEvent.title}</b> · {s.activeEvent.mult}x · {s.activeEvent.ttl}s
+                </span>
+              </div>
+            )}
+
+            {s.boost?.mult > 1 && s.boost?.secLeft > 0 && (
+              <div className="boost-pill">
+                <Icon name="bolt" size={13} />
+                <span>
+                  {s.boost.mult}x Income Boost · {s.boost.secLeft}s
+                </span>
+              </div>
+            )}
+
+            {s.activeDelivery && (
+              <div className="delivery-pill">
+                <Icon name="gps" size={14} />
+                <span>
+                  <b>{s.activeDelivery.title}</b> · {s.activeDelivery.dist}m ·{' '}
+                  <b>{s.activeDelivery.ttl}s</b> ({R(s.activeDelivery.reward)})
+                </span>
+                <button
+                  className="gps-x"
+                  aria-label="Cancel Delivery"
+                  onClick={() => game.current.cancelDelivery()}
+                >
+                  <Icon name="close" size={13} />
+                </button>
+              </div>
+            )}
+
             {s.waypoint && (
               <div className="gps-pill">
                 <Icon name="gps" size={14} />
@@ -421,28 +581,55 @@ export default function App() {
             </div>
           )}
 
-          {/* ========== BOTTOM-RIGHT: ERGONOMIC THUMB ACTION ARC ========== */}
-          <div className="thumb-arc">
-            <button
-              className={'arc-btn run-btn' + (s.sprinting || s.uiSprint ? ' on' : '')}
-              onClick={() => game.current.toggleSprint()}
-              title="Toggle Sprint (Shift)"
-            >
-              <Icon name="sprint" size={19} />
-              <span>{s.uiSprint ? 'AUTO' : 'RUN'}</span>
-            </button>
-            <button
-              className="arc-btn jump-btn"
-              onPointerDown={(e) => {
-                e.preventDefault();
-                game.current.jump();
-              }}
-              title="Jump (Space)"
-            >
-              <Icon name="jump" size={22} />
-              <span>JUMP</span>
-            </button>
+          {/* ========== BOTTOM-RIGHT: ERGONOMIC THUMB ACTION ARC + DRIVE HUD ========== */}
+          <div className="thumb-arc-wrap">
+            {isDriving && (
+              <div className={'speedo-pill' + (s.vehicle?.boosting ? ' boost' : '')}>
+                <b>{s.vehicle.speedKmh}</b>
+                <span>KM/H</span>
+              </div>
+            )}
+
+            <div className="thumb-arc">
+              {s.hasAnyVehicle && (
+                <button
+                  className={'arc-btn drive-btn' + (isDriving ? ' on' : '')}
+                  onClick={() => game.current.toggleDrive()}
+                  title={isDriving ? 'Exit Vehicle (F)' : 'Drive Vehicle (F)'}
+                >
+                  <CarSvg />
+                  <span>{isDriving ? 'EXIT' : s.vehicle?.nearVehicle ? 'RIDE' : 'CALL'}</span>
+                </button>
+              )}
+
+              <button
+                className={'arc-btn run-btn' + (s.sprinting || s.uiSprint ? ' on' : '')}
+                onClick={() => game.current.toggleSprint()}
+                title={isDriving ? 'Toggle Nitro Boost (Shift)' : 'Toggle Sprint (Shift)'}
+              >
+                <Icon name="sprint" size={19} />
+                <span>{isDriving ? (s.uiSprint ? 'NOS' : 'NITRO') : s.uiSprint ? 'AUTO' : 'RUN'}</span>
+              </button>
+
+              <button
+                className="arc-btn jump-btn"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  if (isDriving) game.current.honk();
+                  else game.current.jump();
+                }}
+                title={isDriving ? 'Horn (H)' : 'Jump (Space)'}
+              >
+                {isDriving ? <HornSvg /> : <Icon name="jump" size={22} />}
+                <span>{isDriving ? 'HORN' : 'JUMP'}</span>
+              </button>
+            </div>
           </div>
+
+          {/* ========== RUXY SMARTPHONE OVERLAY ========== */}
+          {panel === 'phone' && (
+            <PhoneOverlay s={s} game={game} onClose={() => setPanel(null)} />
+          )}
 
           {/* ========== MODULAR CITY MAP SHEET ========== */}
           {panel === 'map' && (
@@ -659,7 +846,7 @@ export default function App() {
                   <div className="set-row">
                     <div>
                       <b>Graphics Quality</b>
-                      <span>Device ke hisab se shadows aur sharpness</span>
+                      <span>Device ke hisab se crowd, rain aur shadows</span>
                     </div>
                     <div className="seg">
                       {['low', 'med', 'high'].map((q) => (
@@ -676,9 +863,11 @@ export default function App() {
 
                   <div className="set-row">
                     <div>
-                      <b>Mobile Controls</b>
+                      <b>Controls Guide</b>
                       <span>
-                        Left Stick: Walk/Sprint · Swipe: Camera · 2-Finger Pinch: Zoom · Radar Tap: Direct Arrive
+                        Mobile: Left Stick (Walk/Drive) · Phone (Garage/Stocks/Spin) · Radar (Map)
+                        <br />
+                        PC: WASD · Shift (Sprint/Nitro) · F (Drive/Exit) · H (Horn) · R (Rain) · P (Phone) · M (Map)
                       </span>
                     </div>
                   </div>
@@ -686,7 +875,7 @@ export default function App() {
                   <div className="set-row danger">
                     <div>
                       <b>Reset Progress</b>
-                      <span>Saari kamai aur businesses zero se shuru honge.</span>
+                      <span>Saari kamai, gaadiyan aur businesses zero se shuru honge.</span>
                     </div>
                     {!confirmReset ? (
                       <button className="btn-danger" onClick={() => setConfirmReset(true)}>

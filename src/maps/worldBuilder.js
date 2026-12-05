@@ -6,12 +6,13 @@ import {
   TRAFFIC_LANES,
   getPlotPos,
 } from './mapConfig.js';
+import { createBusinessFactory } from './businessBuilder.js';
 
 // Inner Ring se Outer Ring ko jodne wale 4 clean boulevard angles (degrees)
 export const BOULEVARD_ANGLES = [48, 135, 235, 332];
 
 export function buildWorld(scene, { BIZ, initialLevels, initialManagers }) {
-  // Deterministic PRNG taaki trees/hills har baar same jagah par rahein
+  // Deterministic PRNG taaki trees/skyline/hills har baar same jagah par rahein
   let seed = 23;
   const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
 
@@ -67,7 +68,7 @@ export function buildWorld(scene, { BIZ, initialLevels, initialManagers }) {
       ctx.lineWidth = 4;
       ctx.strokeRect(8, 20, w - 16, h - 36);
       ctx.fillStyle = '#ffffff';
-      ctx.font = '800 44px "Plus Jakarta Sans", system-ui, sans-serif';
+      ctx.font = '800 42px "Plus Jakarta Sans", system-ui, sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(title, w / 2, h / 2 + 2);
@@ -86,13 +87,14 @@ export function buildWorld(scene, { BIZ, initialLevels, initialManagers }) {
     return m;
   }
 
+  const businessFactory = createBusinessFactory();
+  const roadMats = []; // Wet-road rain reflection targets
   const lampPts = [];
   const radars = [];
   const fountainDrops = [];
-  const smokePuffs = [];
   const colliders = [];
 
-  // ---------- 1. Terrain & Asphalt Road Texture ----------
+  // ---------- 1. Terrain, Sidewalks & Asphalt Road Texture ----------
   const grassTex = canvasTex(
     256,
     256,
@@ -115,10 +117,10 @@ export function buildWorld(scene, { BIZ, initialLevels, initialManagers }) {
   scene.add(ground);
 
   const roadTex = canvasTex(128, 256, (ctx) => {
-    ctx.fillStyle = '#383d45';
+    ctx.fillStyle = '#363b42';
     ctx.fillRect(0, 0, 128, 256);
     for (let i = 0; i < 2400; i++) {
-      const v = 48 + ((Math.random() * 32) | 0);
+      const v = 46 + ((Math.random() * 30) | 0);
       ctx.fillStyle = `rgb(${v},${v + 2},${v + 5})`;
       ctx.fillRect(Math.random() * 128, Math.random() * 256, 2, 2);
     }
@@ -128,6 +130,44 @@ export function buildWorld(scene, { BIZ, initialLevels, initialManagers }) {
     ctx.fillStyle = '#f2c94c';
     for (let y = 10; y < 256; y += 44) ctx.fillRect(62, y, 4, 24);
   });
+
+  const sidewalkTex = canvasTex(
+    128,
+    128,
+    (ctx) => {
+      ctx.fillStyle = '#9aa1ab';
+      ctx.fillRect(0, 0, 128, 128);
+      ctx.strokeStyle = 'rgba(30,41,59,0.22)';
+      ctx.lineWidth = 2;
+      for (let i = 0; i <= 128; i += 32) {
+        ctx.beginPath();
+        ctx.moveTo(i, 0);
+        ctx.lineTo(i, 128);
+        ctx.moveTo(0, i);
+        ctx.lineTo(128, i);
+        ctx.stroke();
+      }
+    },
+    18
+  );
+  const sidewalkMat = M('#b8bec7', { map: sidewalkTex, roughness: 0.94 });
+
+  const zebraTex = canvasTex(128, 64, (ctx) => {
+    ctx.clearRect(0, 0, 128, 64);
+    ctx.fillStyle = 'rgba(248, 250, 252, 0.88)';
+    for (let x = 8; x < 120; x += 22) {
+      ctx.fillRect(x, 6, 12, 52);
+    }
+  });
+  const zebraMat = new THREE.MeshBasicMaterial({
+    map: zebraTex,
+    transparent: true,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -4,
+  });
+  const zebraGeo = new THREE.PlaneGeometry(3.2, 1.5);
+  zebraGeo.rotateX(-Math.PI / 2);
 
   function addRoadStrip(x1, z1, x2, z2, width = ROADS.avenueWidth, addLamps = true) {
     const dx = x2 - x1;
@@ -139,18 +179,15 @@ export function buildWorld(scene, { BIZ, initialLevels, initialManagers }) {
     rt.repeat.set(1, len / 9);
     const pg = new THREE.PlaneGeometry(width, len);
     pg.rotateX(-Math.PI / 2);
-    const q = mesh(
-      pg,
-      M('#ffffff', {
-        map: rt,
-        roughness: 0.95,
-        polygonOffset: true,
-        polygonOffsetFactor: -2,
-      }),
-      (x1 + x2) / 2,
-      0.032,
-      (z1 + z2) / 2
-    );
+    const stripMat = M('#ffffff', {
+      map: rt,
+      roughness: 0.94,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+    });
+    roadMats.push({ mat: stripMat, dryHex: 0xffffff, wetHex: 0x9aa6b8 });
+
+    const q = mesh(pg, stripMat, (x1 + x2) / 2, 0.032, (z1 + z2) / 2);
     q.rotation.y = Math.atan2(dx, dz);
     q.receiveShadow = true;
     scene.add(q);
@@ -168,7 +205,11 @@ export function buildWorld(scene, { BIZ, initialLevels, initialManagers }) {
     }
   }
 
-  // ---------- 2. Central RUXY Chowk + Inner & Outer Ring Roads ----------
+  // ---------- 2. Central RUXY Chowk, Footpaths, Ring Roads & Traffic Signals ----------
+  const sigRedMat = new THREE.MeshStandardMaterial({ color: '#450a0a', emissive: '#ef4444', emissiveIntensity: 0.2, roughness: 0.25 });
+  const sigAmbMat = new THREE.MeshStandardMaterial({ color: '#451a03', emissive: '#f59e0b', emissiveIntensity: 0.1, roughness: 0.25 });
+  const sigGrnMat = new THREE.MeshStandardMaterial({ color: '#052e16', emissive: '#22c55e', emissiveIntensity: 0.2, roughness: 0.25 });
+
   {
     const { islandRadius, innerMin, innerMax, outerMin, outerMax } = ROADS;
     const island = mesh(
@@ -213,14 +254,19 @@ export function buildWorld(scene, { BIZ, initialLevels, initialManagers }) {
     radars.push(monRing, monCore);
     colliders.push({ x: 0, z: 0, r: 2.25 });
 
+    // Footpath / Sidewalk Rings bordering both Ring Roads
+    const innerFootpath = mesh(new THREE.RingGeometry(innerMax, innerMax + 1.15, 68), sidewalkMat, 0, 0.042, 0);
+    innerFootpath.rotation.x = -Math.PI / 2;
+    const outerFootpathIn = mesh(new THREE.RingGeometry(outerMin - 1.1, outerMin, 92), sidewalkMat, 0, 0.04, 0);
+    outerFootpathIn.rotation.x = -Math.PI / 2;
+    const outerFootpathOut = mesh(new THREE.RingGeometry(outerMax, outerMax + 1.15, 92), sidewalkMat, 0, 0.04, 0);
+    outerFootpathOut.rotation.x = -Math.PI / 2;
+
+    const ringRoadMat = M('#363b42', { roughness: 0.94 });
+    roadMats.push({ mat: ringRoadMat, dryHex: 0x363b42, wetHex: 0x1e242c });
+
     const innerMid = (innerMin + innerMax) / 2;
-    const innerRoad = mesh(
-      new THREE.RingGeometry(innerMin, innerMax, 68),
-      M('#383d45', { roughness: 0.94 }),
-      0,
-      0.03,
-      0
-    );
+    const innerRoad = mesh(new THREE.RingGeometry(innerMin, innerMax, 68), ringRoadMat, 0, 0.03, 0);
     innerRoad.rotation.x = -Math.PI / 2;
     const innerDash = mesh(
       new THREE.RingGeometry(innerMid - 0.07, innerMid + 0.07, 68),
@@ -232,13 +278,7 @@ export function buildWorld(scene, { BIZ, initialLevels, initialManagers }) {
     innerDash.rotation.x = -Math.PI / 2;
 
     const outerMid = (outerMin + outerMax) / 2;
-    const outerRoad = mesh(
-      new THREE.RingGeometry(outerMin, outerMax, 92),
-      M('#383d45', { roughness: 0.94 }),
-      0,
-      0.028,
-      0
-    );
+    const outerRoad = mesh(new THREE.RingGeometry(outerMin, outerMax, 92), ringRoadMat, 0, 0.028, 0);
     outerRoad.rotation.x = -Math.PI / 2;
     const outerDash = mesh(
       new THREE.RingGeometry(outerMid - 0.08, outerMid + 0.08, 92),
@@ -249,7 +289,17 @@ export function buildWorld(scene, { BIZ, initialLevels, initialManagers }) {
     );
     outerDash.rotation.x = -Math.PI / 2;
 
-    [island, innerRoad, innerDash, outerRoad, outerDash].forEach((o) => (o.receiveShadow = true));
+    [
+      island,
+      innerFootpath,
+      outerFootpathIn,
+      outerFootpathOut,
+      innerRoad,
+      innerDash,
+      outerRoad,
+      outerDash,
+    ].forEach((o) => (o.receiveShadow = true));
+
     scene.add(
       island,
       curb,
@@ -257,19 +307,82 @@ export function buildWorld(scene, { BIZ, initialLevels, initialManagers }) {
       shadow(monPillar),
       shadow(monRing),
       shadow(monCore),
+      innerFootpath,
+      outerFootpathIn,
+      outerFootpathOut,
       innerRoad,
       innerDash,
       outerRoad,
       outerDash
     );
 
-    // 4 Radial Connector Boulevards (Inner Ring -> Outer Ring)
+    // 4 Radial Connector Boulevards + Painted Zebra Crossings + Traffic Signals
+    const sigPoleMat = M('#1f2937', { metalness: 0.7, roughness: 0.35 });
+    const sigPoleGeo = new THREE.CylinderGeometry(0.07, 0.09, 3.8, 8);
+    const sigBoxGeo = new THREE.BoxGeometry(0.32, 0.92, 0.28);
+    const sigLensGeo = new THREE.SphereGeometry(0.095, 8, 6);
+
     BOULEVARD_ANGLES.forEach((deg) => {
       const a = (deg * Math.PI) / 180;
       const ca = Math.cos(a);
       const sa = Math.sin(a);
-      addRoadStrip(ca * (innerMax - 0.3), sa * (innerMax - 0.3), ca * (outerMin + 0.3), sa * (outerMin + 0.3), 3.4, true);
+      addRoadStrip(
+        ca * (innerMax - 0.3),
+        sa * (innerMax - 0.3),
+        ca * (outerMin + 0.3),
+        sa * (outerMin + 0.3),
+        3.4,
+        true
+      );
+
+      // Zebra Crossings near inner & outer ring junctions
+      [innerMax + 1.55, outerMin - 1.55].forEach((zr) => {
+        const zMesh = mesh(zebraGeo, zebraMat, ca * zr, 0.052, sa * zr);
+        zMesh.rotation.y = Math.atan2(ca, sa);
+        scene.add(zMesh);
+      });
+
+      // Traffic Signal Post at Inner Boulevard Junction
+      const sigG = new THREE.Group();
+      const sx = ca * (innerMax + 0.9) - sa * 2.25;
+      const sz = sa * (innerMax + 0.9) + ca * 2.25;
+      sigG.position.set(sx, 0, sz);
+      sigG.rotation.y = Math.atan2(-sx, -sz);
+      sigG.add(
+        mesh(sigPoleGeo, sigPoleMat, 0, 1.9, 0),
+        mesh(sigBoxGeo, sigPoleMat, 0, 3.65, 0),
+        mesh(sigLensGeo, sigRedMat, 0, 3.92, 0.14),
+        mesh(sigLensGeo, sigAmbMat, 0, 3.65, 0.14),
+        mesh(sigLensGeo, sigGrnMat, 0, 3.38, 0.14)
+      );
+      scene.add(sigG);
     });
+
+    // Instanced Chowk Perimeter Bollards & Roadside Dustbins
+    const bollardGeo = new THREE.CylinderGeometry(0.11, 0.13, 0.68, 8);
+    const bollardMat = M('#334155', { metalness: 0.6, roughness: 0.4 });
+    const bollardCount = 12;
+    const bollards = new THREE.InstancedMesh(bollardGeo, bollardMat, bollardCount);
+    const m4 = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const sc = new THREE.Vector3(1, 1, 1);
+    const v = new THREE.Vector3();
+    for (let i = 0; i < bollardCount; i++) {
+      const a = (i / bollardCount) * Math.PI * 2;
+      bollards.setMatrixAt(i, m4.compose(v.set(Math.cos(a) * 6.55, 0.52, Math.sin(a) * 6.55), q, sc));
+    }
+    scene.add(bollards);
+
+    const binGeo = new THREE.CylinderGeometry(0.24, 0.2, 0.66, 10);
+    const binMat = M('#15803d', { roughness: 0.65 });
+    const binAngles = [12, 82, 165, 205, 290];
+    const bins = new THREE.InstancedMesh(binGeo, binMat, binAngles.length);
+    binAngles.forEach((deg, idx) => {
+      const a = (deg * Math.PI) / 180;
+      const r = innerMax + 0.72;
+      bins.setMatrixAt(idx, m4.compose(v.set(Math.cos(a) * r, 0.36, Math.sin(a) * r), q, sc));
+    });
+    scene.add(bins);
   }
 
   // ---------- 3. City Landmarks (Central Green Park & Skyline Helipad) ----------
@@ -288,13 +401,11 @@ export function buildWorld(scene, { BIZ, initialLevels, initialManagers }) {
       g.position.set(pk.x, 0, pk.z);
       scene.add(g);
 
-      // Paved walkway ring & lush lawn
       const border = mesh(new THREE.CylinderGeometry(5.6, 5.8, 0.12, 36), M('#cbd5e1', { roughness: 0.92 }), 0, 0.06, 0);
       const lawn = mesh(new THREE.CylinderGeometry(4.8, 4.9, 0.15, 36), M('#3d8b47', { roughness: 0.96 }), 0, 0.08, 0);
       border.receiveShadow = true;
       lawn.receiveShadow = true;
 
-      // Central Fountain
       const basin = mesh(new THREE.CylinderGeometry(1.85, 2.05, 0.55, 24), M('#cbd5e1'), 0, 0.34, 0);
       const water = mesh(
         new THREE.CylinderGeometry(1.62, 1.62, 0.08, 24),
@@ -306,7 +417,6 @@ export function buildWorld(scene, { BIZ, initialLevels, initialManagers }) {
       const spout = mesh(new THREE.CylinderGeometry(0.28, 0.42, 1.25, 12), M('#e2e8f0'), 0, 0.82, 0);
       g.add(border, lawn, shadow(basin), water, shadow(spout));
 
-      // Animated Water Spray Drops
       const dropGeo = new THREE.SphereGeometry(0.11, 8, 6);
       const dropMat = new THREE.MeshBasicMaterial({ color: '#bae6fd', transparent: true, opacity: 0.85 });
       for (let k = 0; k < 10; k++) {
@@ -315,7 +425,6 @@ export function buildWorld(scene, { BIZ, initialLevels, initialManagers }) {
         fountainDrops.push({ mesh: drop, angle: (k / 10) * Math.PI * 2, phase: k * 0.62 });
       }
 
-      // 4 Park Benches
       const woodM = M('#7c4a26');
       const ironM = M('#1e293b', { metalness: 0.6 });
       for (let b = 0; b < 4; b++) {
@@ -335,7 +444,6 @@ export function buildWorld(scene, { BIZ, initialLevels, initialManagers }) {
         g.add(shadow(bg));
       }
 
-      // Connecting footpath road from Inner Ring
       const pl = Math.hypot(pk.x, pk.z);
       const ux = pk.x / pl;
       const uz = pk.z / pl;
@@ -373,14 +481,12 @@ export function buildWorld(scene, { BIZ, initialLevels, initialManagers }) {
       deck.receiveShadow = true;
       g.add(base, deck);
 
-      // 8 Glowing Perimeter Beacons
       for (let k = 0; k < 8; k++) {
         const a = (k / 8) * Math.PI * 2;
         const b = mesh(new THREE.SphereGeometry(0.18, 10, 8), helipadBeaconMat, Math.cos(a) * 4.85, 0.42, Math.sin(a) * 4.85);
         g.add(b);
       }
 
-      // Connect from Outer Ring Road
       addRoadStrip(0, ROADS.outerMax - 0.3, 0, hp.z - 5.1, 3.2, false);
     }
   }
@@ -392,7 +498,6 @@ export function buildWorld(scene, { BIZ, initialLevels, initialManagers }) {
   scene.add(homeGroup);
   colliders.push({ x: HOME_POS.x, z: HOME_POS.z, r: 3.1 });
 
-  // Home driveway connecting to Inner Ring
   {
     const hl = Math.hypot(HOME_POS.x, HOME_POS.z);
     const ux = HOME_POS.x / hl;
@@ -469,12 +574,93 @@ export function buildWorld(scene, { BIZ, initialLevels, initialManagers }) {
     });
   }
 
-  // ---------- 5. Distant Hills & Drifting Clouds ----------
+  // ---------- 5. Full Indian Metro Skyline (Instanced High-Rises — Only 3 Draw Calls!) ----------
+  let skylineTowerMat = null;
+  {
+    const skyDiffTex = canvasTex(128, 256, (ctx) => {
+      ctx.fillStyle = '#cfd6df';
+      ctx.fillRect(0, 0, 128, 256);
+      for (let row = 0; row < 8; row++) {
+        const y = 8 + row * 31;
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.15)';
+        ctx.fillRect(0, y + 24, 128, 3);
+        for (let col = 0; col < 4; col++) {
+          const x = 8 + col * 30;
+          ctx.fillStyle = (row + col) % 3 === 0 ? '#2b4259' : '#3d5670';
+          ctx.fillRect(x, y, 20, 19);
+        }
+      }
+    });
+
+    const skyEmisTex = canvasTex(128, 256, (ctx) => {
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, 128, 256);
+      let s2 = 91;
+      const r2 = () => (s2 = (s2 * 16807) % 2147483647) / 2147483647;
+      for (let row = 0; row < 8; row++) {
+        const y = 8 + row * 31;
+        for (let col = 0; col < 4; col++) {
+          if (r2() > 0.42) {
+            const x = 8 + col * 30;
+            ctx.fillStyle = r2() > 0.28 ? '#ffe29a' : '#93c5fd';
+            ctx.fillRect(x + 2, y + 2, 16, 15);
+          }
+        }
+      }
+    });
+
+    skylineTowerMat = new THREE.MeshStandardMaterial({
+      color: '#ffffff',
+      map: skyDiffTex,
+      emissive: '#ffffff',
+      emissiveMap: skyEmisTex,
+      emissiveIntensity: 0.08,
+      roughness: 0.72,
+      metalness: 0.14,
+    });
+
+    const roofCapMat = M('#334155', { roughness: 0.85 });
+    const tankMat = M('#181b20', { roughness: 0.55 });
+
+    const towerCount = 44;
+    const towers = new THREE.InstancedMesh(box, skylineTowerMat, towerCount);
+    const caps = new THREE.InstancedMesh(box, roofCapMat, towerCount);
+    const tanks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.65, 0.65, 1.25, 8), tankMat, towerCount);
+
+    const m4 = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const v = new THREE.Vector3();
+    const sc = new THREE.Vector3();
+    const col = new THREE.Color();
+    const palette = ['#cbd5e1', '#e2d9c8', '#b8c4d4', '#d6ccc2', '#94a3b8', '#c7d2de'];
+
+    for (let i = 0; i < towerCount; i++) {
+      const a = (i / towerCount) * Math.PI * 2 + (rnd() - 0.5) * 0.09;
+      const r = 68 + rnd() * 34;
+      const x = Math.cos(a) * r;
+      const z = Math.sin(a) * r;
+      const w = 6 + rnd() * 6.5;
+      const d = 6 + rnd() * 6.5;
+      const h = 11 + rnd() * 24;
+
+      q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), -a);
+      towers.setMatrixAt(i, m4.compose(v.set(x, h / 2, z), q, sc.set(w, h, d)));
+      caps.setMatrixAt(i, m4.compose(v.set(x, h + 0.35, z), q, sc.set(w + 0.4, 0.7, d + 0.4)));
+      tanks.setMatrixAt(i, m4.compose(v.set(x, h + 1.25, z), q, sc.set(1, 1, 1)));
+      col.set(palette[i % palette.length]);
+      towers.setColorAt(i, col);
+    }
+
+    towers.receiveShadow = true;
+    scene.add(towers, caps, tanks);
+  }
+
+  // ---------- 6. Distant Hills & Drifting Clouds ----------
   const hillM = M('#4f6b4b', { roughness: 1 });
   const hillG = new THREE.SphereGeometry(1, 14, 9);
   for (let n = 0; n < 20; n++) {
     const a = (n / 20) * Math.PI * 2 + rnd() * 0.2;
-    const r = 114 + rnd() * 28;
+    const r = 122 + rnd() * 28;
     const m = mesh(hillG, hillM, Math.cos(a) * r, -1, Math.sin(a) * r);
     m.scale.set(18 + rnd() * 16, 7 + rnd() * 11, 18 + rnd() * 16);
     scene.add(m);
@@ -500,169 +686,16 @@ export function buildWorld(scene, { BIZ, initialLevels, initialManagers }) {
     clouds.push(g);
   }
 
-  // ---------- 6. All 10 Realistic Businesses & Plot Roads ----------
+  // ---------- 7. All 10 Realistic Businesses (Powered by businessBuilder.js) ----------
   const goldM = M('#f4bd32', {
     emissive: '#754d00',
     metalness: 0.62,
     roughness: 0.3,
     envMapIntensity: 1.25,
   });
-  const ringG = new THREE.RingGeometry(4.0, 4.55, 44);
-  const pileG = new THREE.BoxGeometry(1.15, 1, 0.7);
-  const smokeGeo = new THREE.SphereGeometry(0.32, 8, 6);
-  const smokeMat = new THREE.MeshBasicMaterial({ color: '#cbd5e1', transparent: true, opacity: 0.42, depthWrite: false });
-
-  const facadeTex = canvasTex(128, 128, (ctx) => {
-    ctx.fillStyle = '#e7edf5';
-    ctx.fillRect(0, 0, 128, 128);
-    ctx.fillStyle = '#334a63';
-    for (const px of [14, 72]) {
-      ctx.fillRect(px, 24, 42, 74);
-      ctx.fillStyle = '#6f93b5';
-      ctx.fillRect(px + 4, 28, 34, 34);
-      ctx.fillStyle = '#334a63';
-    }
-  });
-
-  function buildBusinessArch(b) {
-    const root = new THREE.Group();
-    const baseMat = M(b.color, { roughness: 0.78 });
-    const darkMat = M(new THREE.Color(b.color).multiplyScalar(0.55), { roughness: 0.8 });
-    const accentMat = M(b.accent, { roughness: 0.65 });
-    const winMat = makeWindowMat('#6a8fb3');
-    const fac = facadeTex.clone();
-    fac.needsUpdate = true;
-    const facadeMat = M(b.color, { map: fac, roughness: 0.72 });
-
-    let dynamicBody = null;
-    let dynamicRoof = null;
-    let baseH = 2.6;
-
-    if (b.arch === 'stall') {
-      const counter = mesh(box, baseMat, 0, 0.65, 0.2);
-      counter.scale.set(3.2, 1.3, 1.8);
-      const topCounter = mesh(box, accentMat, 0, 1.35, 0.2);
-      topCounter.scale.set(3.4, 0.12, 2.0);
-      const canopy = mesh(box, darkMat, 0, 2.85, 0.2);
-      canopy.scale.set(3.8, 0.2, 2.7);
-      canopy.rotation.x = 0.08;
-      [
-        [-1.55, -0.6],
-        [1.55, -0.6],
-        [-1.55, 1.0],
-        [1.55, 1.0],
-      ].forEach(([px, pz]) => {
-        const pole = mesh(new THREE.CylinderGeometry(0.06, 0.06, 2.8, 8), M('#3b424d', { metalness: 0.6 }), px, 1.4, pz);
-        root.add(pole);
-      });
-      const kettle = mesh(new THREE.CylinderGeometry(0.28, 0.34, 0.55, 12), M('#cbd5e1', { metalness: 0.85, roughness: 0.2 }), -0.7, 1.68, 0.25);
-      const glassBox = mesh(box, winMat, 0.75, 1.72, 0.25);
-      glassBox.scale.set(1.1, 0.65, 0.85);
-      root.add(counter, topCounter, canopy, kettle, glassBox);
-      dynamicRoof = canopy;
-      baseH = 3.1;
-    } else if (b.arch === 'shop' || b.arch === 'restaurant') {
-      const body = mesh(box, facadeMat, 0, 1.6, 0);
-      body.scale.set(4.4, 3.2, 4.0);
-      const roof = mesh(box, darkMat, 0, 3.38, 0);
-      roof.scale.set(4.8, 0.36, 4.4);
-      const awning = mesh(box, accentMat, 0, 2.15, 2.45);
-      awning.scale.set(3.8, 0.14, 1.15);
-      awning.rotation.x = 0.24;
-      const glassFront = mesh(box, winMat, 0, 1.15, 2.03);
-      glassFront.scale.set(3.2, 1.7, 0.08);
-      root.add(body, roof, awning, glassFront);
-      if (b.arch === 'restaurant') {
-        const table = mesh(new THREE.CylinderGeometry(0.65, 0.65, 0.08, 12), M('#f5efe6'), -2.4, 0.78, 2.3);
-        const leg = mesh(new THREE.CylinderGeometry(0.07, 0.07, 0.78, 8), M('#333'), -2.4, 0.39, 2.3);
-        const umb = mesh(new THREE.ConeGeometry(1.1, 0.45, 10), accentMat, -2.4, 2.1, 2.3);
-        const pole = mesh(new THREE.CylinderGeometry(0.04, 0.04, 2.1, 8), M('#444'), -2.4, 1.05, 2.3);
-        root.add(table, leg, umb, pole);
-      }
-      dynamicBody = body;
-      dynamicRoof = roof;
-      baseH = 3.5;
-    } else if (b.arch === 'depot') {
-      const office = mesh(box, baseMat, -1.35, 1.4, -0.6);
-      office.scale.set(2.1, 2.8, 2.8);
-      const bayRoof = mesh(box, darkMat, 0.4, 2.95, 0);
-      bayRoof.scale.set(5.2, 0.25, 4.2);
-      const pillar1 = mesh(box, M('#475569'), 2.6, 1.45, 1.8);
-      pillar1.scale.set(0.24, 2.9, 0.24);
-      const pillar2 = mesh(box, M('#475569'), 2.6, 1.45, -1.8);
-      pillar2.scale.set(0.24, 2.9, 0.24);
-      const veh = mesh(box, accentMat, 1.2, 0.65, 0.3);
-      veh.scale.set(1.4, 0.9, 2.2);
-      const vehCab = mesh(box, winMat, 1.2, 1.22, 0.1);
-      vehCab.scale.set(1.25, 0.45, 1.2);
-      root.add(office, bayRoof, pillar1, pillar2, veh, vehCab);
-      dynamicRoof = bayRoof;
-      baseH = 3.2;
-    } else if (b.arch === 'factory') {
-      const hall = mesh(box, baseMat, 0, 1.9, 0);
-      hall.scale.set(5.2, 3.8, 4.4);
-      const roof = mesh(box, darkMat, 0, 3.95, 0);
-      roof.scale.set(5.4, 0.3, 4.6);
-      const stripe = mesh(box, accentMat, 0, 3.2, 2.24);
-      stripe.scale.set(5.2, 0.35, 0.08);
-      const dock = mesh(box, M('#27303d'), 0, 1.15, 2.24);
-      dock.scale.set(2.2, 2.3, 0.1);
-      [-1.5, -0.4].forEach((cx) => {
-        const chim = mesh(new THREE.CylinderGeometry(0.28, 0.4, 3.0, 10), M('#4b5563'), cx, 5.2, -1.1);
-        root.add(chim);
-        for (let p = 0; p < 3; p++) {
-          const puff = mesh(smokeGeo, smokeMat, cx, 6.8 + p * 0.7, -1.1);
-          root.add(puff);
-          smokePuffs.push({ mesh: puff, baseX: cx, baseY: 6.7, baseZ: -1.1, phase: p * 2.1 + cx });
-        }
-      });
-      root.add(hall, roof, stripe, dock);
-      dynamicBody = hall;
-      dynamicRoof = roof;
-      baseH = 4.2;
-    } else if (b.arch === 'mall') {
-      const body = mesh(box, facadeMat, 0, 2.3, 0);
-      body.scale.set(5.4, 4.6, 4.6);
-      const atrium = mesh(box, winMat, 0, 2.4, 2.34);
-      atrium.scale.set(3.1, 4.1, 0.14);
-      const roof = mesh(box, darkMat, 0, 4.8, 0);
-      roof.scale.set(5.7, 0.4, 4.9);
-      const crown = mesh(box, accentMat, 0, 5.2, 2.1);
-      crown.scale.set(3.8, 0.45, 0.3);
-      root.add(body, atrium, roof, crown);
-      dynamicBody = body;
-      dynamicRoof = roof;
-      baseH = 5.2;
-    } else if (b.arch === 'tower') {
-      const body = mesh(box, winMat, 0, 3.2, 0);
-      body.scale.set(4.2, 6.4, 4.2);
-      const frame = mesh(box, baseMat, 0, 3.2, 0);
-      frame.scale.set(4.35, 6.3, 3.6);
-      const roof = mesh(box, darkMat, 0, 6.6, 0);
-      roof.scale.set(4.5, 0.4, 4.5);
-      const spire = mesh(new THREE.CylinderGeometry(0.06, 0.14, 2.2, 8), M('#cbd5e1', { metalness: 0.8 }), 0, 7.8, 0);
-      root.add(body, frame, roof, spire);
-      dynamicBody = body;
-      dynamicRoof = roof;
-      baseH = 6.8;
-    } else {
-      const hangar = mesh(new THREE.CylinderGeometry(2.4, 2.4, 4.8, 16, 1, false, 0, Math.PI), baseMat, -0.4, 0, 0);
-      hangar.rotation.z = Math.PI / 2;
-      hangar.rotation.y = Math.PI / 2;
-      const hangarBase = mesh(box, darkMat, -0.4, 0.9, 0);
-      hangarBase.scale.set(4.8, 1.8, 4.6);
-      const atc = mesh(new THREE.CylinderGeometry(0.45, 0.65, 5.4, 10), M('#e2e8f0'), 2.3, 2.7, -1.4);
-      const atcCab = mesh(new THREE.CylinderGeometry(1.05, 0.72, 1.0, 12), winMat, 2.3, 5.8, -1.4);
-      const radar = mesh(box, accentMat, 2.3, 6.55, -1.4);
-      radar.scale.set(1.3, 0.22, 0.16);
-      radars.push(radar);
-      root.add(hangar, hangarBase, atc, atcCab, radar);
-      dynamicRoof = atcCab;
-      baseH = 5.4;
-    }
-
-    return { root, dynamicBody, dynamicRoof, fac, baseH };
-  }
+  const ringG = new THREE.RingGeometry(4.25, 4.75, 44);
+  const pileG = new THREE.BoxGeometry(1.1, 1, 0.68);
+  const padMat = M('#868d96', { map: sidewalkTex, roughness: 0.94 });
 
   const plots = BIZ.map((b, i) => {
     const g = new THREE.Group();
@@ -672,17 +705,16 @@ export function buildWorld(scene, { BIZ, initialLevels, initialManagers }) {
     g.rotation.y = Math.atan2(-p.x, -p.z);
     scene.add(g);
 
-    // Inner plots connect to Inner Ring; Outer plots connect to Outer Ring
     const pl = Math.hypot(p.x, p.z);
     const ux = p.x / pl;
     const uz = p.z / pl;
     const roadStart = pl > 36 ? ROADS.outerMax - 0.3 : ROADS.innerMax - 0.3;
-    const roadEnd = pl - 4.5;
+    const roadEnd = pl - 4.7;
     if (roadEnd - roadStart > 0.6) {
       addRoadStrip(ux * roadStart, uz * roadStart, ux * roadEnd, uz * roadEnd, 3.2, true);
     }
 
-    const pad = mesh(new THREE.CylinderGeometry(4.5, 4.7, 0.12, 28), M('#7f858d', { roughness: 0.95 }), 0, 0.06, 0);
+    const pad = mesh(new THREE.CylinderGeometry(4.75, 4.95, 0.12, 28), padMat, 0, 0.06, 0);
     pad.receiveShadow = true;
     g.add(pad);
 
@@ -705,17 +737,17 @@ export function buildWorld(scene, { BIZ, initialLevels, initialManagers }) {
       emissiveMap: signTexLocked,
       emissiveIntensity: 0.16,
     });
-    const signBoard = mesh(new THREE.BoxGeometry(3.5, 0.88, 0.16), signMat, 0, 2.2, 2.8);
-    const signP1 = mesh(new THREE.CylinderGeometry(0.06, 0.06, 2.1, 8), M('#334155', { metalness: 0.6 }), -1.45, 1.05, 2.8);
-    const signP2 = mesh(new THREE.CylinderGeometry(0.06, 0.06, 2.1, 8), M('#334155', { metalness: 0.6 }), 1.45, 1.05, 2.8);
+    const signBoard = mesh(new THREE.BoxGeometry(2.8, 0.72, 0.14), signMat, 0, 2.05, 0);
+    const signP1 = mesh(new THREE.CylinderGeometry(0.055, 0.055, 2.0, 8), M('#334155', { metalness: 0.6 }), -1.1, 1.0, 0);
+    const signP2 = mesh(new THREE.CylinderGeometry(0.055, 0.055, 2.0, 8), M('#334155', { metalness: 0.6 }), 1.1, 1.0, 0);
     const signGroup = new THREE.Group();
     signGroup.add(signBoard, signP1, signP2);
     g.add(shadow(signGroup));
 
-    const arch = buildBusinessArch(b);
-    g.add(shadow(arch.root));
+    const biz = businessFactory.buildBusiness(b);
+    g.add(biz.root);
 
-    const pile = mesh(pileG, goldM, 3.1, 0, 2.4);
+    const pile = mesh(pileG, goldM, 3.15, 0, 2.55);
     pile.castShadow = true;
     g.add(pile);
 
@@ -728,7 +760,7 @@ export function buildWorld(scene, { BIZ, initialLevels, initialManagers }) {
       signMat,
       signTexOwned,
       signTexLocked,
-      arch,
+      biz,
       pile,
       acc: 0,
       lt: 0,
@@ -738,36 +770,29 @@ export function buildWorld(scene, { BIZ, initialLevels, initialManagers }) {
   function updatePlotVisual(i, level, hasManager) {
     const o = plots[i];
     if (!o) return;
-    o.arch.root.visible = level > 0;
+    o.biz.setLevel(level);
     if (level > 0) {
-      const growth = 1 + (level - 1) * 0.12;
-      if (o.arch.dynamicBody) {
-        const baseH = o.arch.baseH - 0.3;
-        const h = baseH * growth;
-        o.arch.dynamicBody.scale.y = h;
-        o.arch.dynamicBody.position.y = h / 2;
-        if (o.arch.dynamicRoof) o.arch.dynamicRoof.position.y = h + 0.2;
-        if (o.arch.fac) o.arch.fac.repeat.set(1, Math.max(1, Math.round(growth * 1.4)));
-      } else {
-        o.arch.root.scale.setScalar(1 + (level - 1) * 0.045);
-      }
       o.signMat.map = o.signTexOwned;
       o.signMat.emissiveMap = o.signTexOwned;
       o.signMat.needsUpdate = true;
-      o.signGroup.position.set(0, 0, 0.55);
+      o.signGroup.position.set(-2.9, 0, 2.65);
+      o.signGroup.rotation.y = 0.28;
+      o.signGroup.scale.setScalar(0.82);
       o.ring.material.color.set(hasManager ? '#38bdf8' : '#34d399');
     } else {
       o.signMat.map = o.signTexLocked;
       o.signMat.emissiveMap = o.signTexLocked;
       o.signMat.needsUpdate = true;
-      o.signGroup.position.set(0, 0, -2.2);
+      o.signGroup.position.set(0, 0, 0.4);
+      o.signGroup.rotation.y = 0;
+      o.signGroup.scale.setScalar(1.0);
       o.ring.material.color.set('#f5b82e');
     }
   }
 
   BIZ.forEach((_, i) => updatePlotVisual(i, initialLevels[i] || 0, !!initialManagers[i]));
 
-  // ---------- 7. Street Lamps (Auto glow at night) ----------
+  // ---------- 8. Street Lamps (Auto glow at night) ----------
   const lampHeadMat = new THREE.MeshStandardMaterial({
     color: '#fff6d6',
     emissive: '#ffdf85',
@@ -798,21 +823,20 @@ export function buildWorld(scene, { BIZ, initialLevels, initialManagers }) {
     scene.add(pole, head);
   }
 
-  // ---------- 8. Scenery Blocking Check, Trees & Rocks ----------
+  // ---------- 9. Scenery Blocking Check, Trees & Rocks ----------
   const isBlocked = (x, z) => {
     const r = Math.hypot(x, z);
-    if (r < ROADS.innerMax + 1.8) return true;
-    if (r > ROADS.outerMin - 2.2 && r < ROADS.outerMax + 2.2) return true;
-    if (Math.hypot(x - HOME_POS.x, z - HOME_POS.z) < 6.2) return true;
-    if (LANDMARKS.some((l) => Math.hypot(x - l.x, z - l.z) < l.radius + 2.6)) return true;
+    if (r < ROADS.innerMax + 2.2) return true;
+    if (r > ROADS.outerMin - 2.4 && r < ROADS.outerMax + 2.4) return true;
+    if (Math.hypot(x - HOME_POS.x, z - HOME_POS.z) < 6.4) return true;
+    if (LANDMARKS.some((l) => Math.hypot(x - l.x, z - l.z) < l.radius + 2.8)) return true;
 
-    // Avoid radial boulevards
     if (r > ROADS.innerMax && r < ROADS.outerMin) {
       for (const deg of BOULEVARD_ANGLES) {
         const a = (deg * Math.PI) / 180;
         const perp = Math.abs(x * Math.sin(a) - z * Math.cos(a));
         const along = x * Math.cos(a) + z * Math.sin(a);
-        if (along > 0 && perp < 3.6) return true;
+        if (along > 0 && perp < 3.8) return true;
       }
     }
 
@@ -821,15 +845,15 @@ export function buildWorld(scene, { BIZ, initialLevels, initialManagers }) {
       const t = (x * o.p.x + z * o.p.z) / pl;
       const d = Math.abs(x * o.p.z - z * o.p.x) / pl;
       const startR = pl > 36 ? ROADS.outerMax : ROADS.innerMax;
-      return Math.hypot(x - o.p.x, z - o.p.z) < 8.4 || (t > startR && t < pl && d < 3.8);
+      return Math.hypot(x - o.p.x, z - o.p.z) < 8.6 || (t > startR && t < pl && d < 3.8);
     });
   };
 
   {
     const pts = [];
-    for (let n = 0; n < 160 && pts.length < 80; n++) {
-      const x = (rnd() - 0.5) * 134;
-      const z = (rnd() - 0.5) * 134;
+    for (let n = 0; n < 160 && pts.length < 72; n++) {
+      const x = (rnd() - 0.5) * 124;
+      const z = (rnd() - 0.5) * 124;
       if (isBlocked(x, z)) continue;
       pts.push([x, z, 0.85 + rnd() * 0.85]);
     }
@@ -858,16 +882,16 @@ export function buildWorld(scene, { BIZ, initialLevels, initialManagers }) {
       c2.setColorAt(i, col.clone().offsetHSL(0, 0, 0.04));
     });
 
-    const rocks = mk(new THREE.IcosahedronGeometry(0.62, 0), M('#828487', { flatShading: true }), 42);
-    for (let i = 0; i < 42; i++) {
-      const x = (rnd() - 0.5) * 124;
-      const z = (rnd() - 0.5) * 124;
+    const rocks = mk(new THREE.IcosahedronGeometry(0.62, 0), M('#828487', { flatShading: true }), 36);
+    for (let i = 0; i < 36; i++) {
+      const x = (rnd() - 0.5) * 118;
+      const z = (rnd() - 0.5) * 118;
       const s = isBlocked(x, z) ? 0.001 : 0.4 + rnd() * 0.9;
       rocks.setMatrixAt(i, m4.compose(v.set(x, 0.16, z), q, sc.set(s, s * 0.58, s)));
     }
   }
 
-  // ---------- 9. Live City Traffic ----------
+  // ---------- 10. Live City Traffic ----------
   const vehicles = [];
   const headLightMat = new THREE.MeshBasicMaterial({ color: '#fff4c2' });
   const tailLightMat = new THREE.MeshBasicMaterial({ color: '#ef4444' });
@@ -913,23 +937,57 @@ export function buildWorld(scene, { BIZ, initialLevels, initialManagers }) {
     });
   }
 
-  // ---------- 10. Per-Frame World Animation & Night Lighting Sync ----------
-  function updateWorld(dt, T, nightFactor, horColor, grdColor) {
-    // Terrain, hills, clouds color sync
+  // ---------- 11. Per-Frame World Animation, Wet Roads & Night Glow ----------
+  const _dryC = new THREE.Color();
+  const _wetC = new THREE.Color();
+
+  function updateWorld(dt, T, nightFactor, horColor, grdColor, rainIntensity = 0) {
     groundM.color.copy(grdColor);
     hillM.color.copy(grdColor).multiplyScalar(0.75);
     cloudM.color.set('#ffffff').lerp(horColor, 0.38);
-    cloudM.opacity = Math.max(0.25, Math.min(0.8, 0.78 - nightFactor * 0.45));
+    if (rainIntensity > 0.01) {
+      cloudM.color.lerp(_wetC.set('#475569'), rainIntensity * 0.6);
+    }
+    cloudM.opacity = Math.max(0.25, Math.min(0.88, 0.78 - nightFactor * 0.4 + rainIntensity * 0.15));
 
-    // Street lights, windows & helipad beacons
+    // Wet-Road Rain Reflection Sheen (Zero Extra Lights!)
+    const rRough = 0.94 - rainIntensity * 0.68;
+    const rMetal = 0.04 + rainIntensity * 0.28;
+    const rEnv = 0.4 + rainIntensity * 1.1;
+    for (let i = 0; i < roadMats.length; i++) {
+      const rm = roadMats[i];
+      rm.mat.roughness = rRough;
+      rm.mat.metalness = rMetal;
+      rm.mat.envMapIntensity = rEnv;
+      _dryC.setHex(rm.dryHex);
+      _wetC.setHex(rm.wetHex);
+      rm.mat.color.copy(_dryC).lerp(_wetC, rainIntensity);
+    }
+
+    // Street lights, skyline windows, home windows & all business night glows
     const glow = 0.12 + nightFactor * 1.35;
-    lampHeadMat.emissiveIntensity = 0.2 + nightFactor * 2.1;
+    lampHeadMat.emissiveIntensity = 0.2 + nightFactor * 2.1 + rainIntensity * 0.4;
     helipadBeaconMat.emissiveIntensity = 0.5 + Math.sin(T * 4.5) * 0.35 + nightFactor * 1.1;
+    if (skylineTowerMat) {
+      skylineTowerMat.emissiveIntensity = 0.05 + nightFactor * 1.15;
+    }
     windowGlowMats.forEach((m) => {
       m.emissiveIntensity = glow * 0.55;
     });
+    businessFactory.updateSharedNightGlow(nightFactor);
 
-    // Traffic
+    // Traffic Signal Cycle (Green 6s -> Amber 1.8s -> Red 6s)
+    const sigT = T % 13.8;
+    sigGrnMat.emissiveIntensity = sigT < 6.0 ? 2.2 : 0.08;
+    sigAmbMat.emissiveIntensity = sigT >= 6.0 && sigT < 7.8 ? 2.2 : 0.08;
+    sigRedMat.emissiveIntensity = sigT >= 7.8 ? 2.2 : 0.08;
+
+    // Active Businesses Live Props (Chai steam, Samosa bhaap, Chaiwala, Boom gate, Radars)
+    for (let i = 0; i < plots.length; i++) {
+      plots[i].biz.update(dt, T);
+    }
+
+    // Live Traffic
     vehicles.forEach((v) => {
       v.angle += dt * v.speed * v.dir;
       const x = Math.cos(v.angle) * v.r;
@@ -938,12 +996,12 @@ export function buildWorld(scene, { BIZ, initialLevels, initialManagers }) {
       v.g.rotation.y = -v.angle + (v.dir > 0 ? 0 : Math.PI);
     });
 
-    // Monument & airport radar spin
+    // Chowk Monument Spin
     radars.forEach((r) => {
       r.rotation.y += dt * 1.6;
     });
 
-    // Park fountain animated droplets
+    // Park Fountain Animated Droplets
     fountainDrops.forEach((d) => {
       const cycle = (T * 1.45 + d.phase) % 1;
       const radius = cycle * 1.25;
@@ -952,16 +1010,9 @@ export function buildWorld(scene, { BIZ, initialLevels, initialManagers }) {
       d.mesh.scale.setScalar(0.65 + Math.sin(cycle * Math.PI) * 0.5);
     });
 
-    // Factory chimney smoke puffs
-    smokePuffs.forEach((p) => {
-      const cyc = (T * 0.45 + p.phase) % 1;
-      p.mesh.position.set(p.baseX + cyc * 0.7, p.baseY + cyc * 2.6, p.baseZ);
-      p.mesh.scale.setScalar(0.5 + cyc * 1.4);
-    });
-
-    // Clouds drift
+    // Clouds Drift
     clouds.forEach((c) => {
-      c.position.x += dt * 1.1;
+      c.position.x += dt * (1.1 + rainIntensity * 1.4);
       if (c.position.x > 150) c.position.x = -150;
     });
   }

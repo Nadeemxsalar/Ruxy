@@ -1,173 +1,304 @@
-const SOUND_KEY = 'thele-se-taj-mute-v1';
-
 class SoundEngine {
   constructor() {
     this.ctx = null;
-    this.noiseBuf = null;
     this.muted = false;
+    this.noiseBuf = null;
+
+    // Continuous Rain Ambience Nodes
+    this.rainWanted = false;
+    this.rainSrc = null;
+    this.rainGain = null;
+
     try {
-      this.muted = localStorage.getItem(SOUND_KEY) === '1';
+      this.muted = localStorage.getItem('ruxy-muted') === '1';
     } catch (e) {}
   }
 
-  ensure() {
+  _init() {
     if (this.muted) return null;
     if (!this.ctx) {
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return null;
       this.ctx = new AC();
-      this.noiseBuf = this.createNoiseBuffer(this.ctx);
     }
     if (this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
     }
+    if (this.rainWanted && !this.rainSrc) {
+      this._startRainNode();
+    }
     return this.ctx;
   }
 
-  createNoiseBuffer(ctx) {
-    const len = ctx.sampleRate * 0.5;
+  _getNoiseBuffer(ctx) {
+    if (this.noiseBuf) return this.noiseBuf;
+    const len = ctx.sampleRate * 2;
     const buf = ctx.createBuffer(1, len, ctx.sampleRate);
     const data = buf.getChannelData(0);
     for (let i = 0; i < len; i++) {
       data[i] = Math.random() * 2 - 1;
     }
+    this.noiseBuf = buf;
     return buf;
   }
 
-  setMuted(val) {
-    this.muted = !!val;
-    try {
-      localStorage.setItem(SOUND_KEY, this.muted ? '1' : '0');
-    } catch (e) {}
-  }
-
-  toggleMute() {
-    this.setMuted(!this.muted);
-    if (!this.muted) this.click();
-    return this.muted;
-  }
-
-  isMuted() {
-    return this.muted;
-  }
-
-  tone(freq, dur, type = 'sine', vol = 0.12, delay = 0, endFreq = null) {
-    const ctx = this.ensure();
+  _tone(freq, dur, type = 'sine', vol = 0.12, delay = 0, endFreq = null) {
+    const ctx = this._init();
     if (!ctx) return;
     const t = ctx.currentTime + delay;
     const osc = ctx.createOscillator();
-    const g = ctx.createGain();
+    const gain = ctx.createGain();
     osc.type = type;
     osc.frequency.setValueAtTime(freq, t);
     if (endFreq !== null) {
       osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), t + dur);
     }
-    g.gain.setValueAtTime(0.0001, t);
-    g.gain.linearRampToValueAtTime(vol, t + Math.min(0.015, dur * 0.2));
-    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    osc.connect(g);
-    g.connect(ctx.destination);
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.linearRampToValueAtTime(vol, t + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
     osc.start(t);
     osc.stop(t + dur + 0.02);
   }
 
-  noise(dur, filterFreq, vol = 0.08, delay = 0, q = 1.2, filterType = 'bandpass') {
-    const ctx = this.ensure();
-    if (!ctx || !this.noiseBuf) return;
+  _noiseBurst(dur, filterFreq, vol = 0.08, delay = 0, filterType = 'bandpass') {
+    const ctx = this._init();
+    if (!ctx) return;
     const t = ctx.currentTime + delay;
     const src = ctx.createBufferSource();
-    src.buffer = this.noiseBuf;
+    src.buffer = this._getNoiseBuffer(ctx);
     const filter = ctx.createBiquadFilter();
     filter.type = filterType;
     filter.frequency.setValueAtTime(filterFreq, t);
-    filter.Q.setValueAtTime(q, t);
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(0.0001, t);
-    g.gain.linearRampToValueAtTime(vol, t + 0.008);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(vol, t);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
     src.connect(filter);
-    filter.connect(g);
-    g.connect(ctx.destination);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
     src.start(t);
     src.stop(t + dur + 0.02);
   }
 
-  // Chalne ya daudne ka realistic footstep
-  step(sprinting = false) {
-    const pitch = (sprinting ? 210 : 165) + Math.random() * 45;
-    this.noise(sprinting ? 0.065 : 0.05, pitch * 2.4, sprinting ? 0.055 : 0.032, 0, 1.5, 'lowpass');
-    this.tone(pitch * 0.55, 0.045, 'triangle', sprinting ? 0.04 : 0.024, 0, 48);
+  _startRainNode() {
+    if (!this.ctx || this.rainSrc) return;
+    try {
+      const ctx = this.ctx;
+      const src = ctx.createBufferSource();
+      src.buffer = this._getNoiseBuffer(ctx);
+      src.loop = true;
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.value = 1150;
+      filter.Q.value = 0.65;
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, ctx.currentTime);
+      gain.gain.linearRampToValueAtTime(this.muted ? 0.0001 : 0.038, ctx.currentTime + 0.8);
+
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      src.start();
+
+      this.rainSrc = src;
+      this.rainGain = gain;
+    } catch (e) {}
   }
 
-  jump() {
-    this.tone(180, 0.16, 'sine', 0.09, 0, 390);
-    this.noise(0.09, 700, 0.035, 0, 1.1, 'bandpass');
+  _stopRainNode() {
+    if (!this.rainSrc) return;
+    try {
+      if (this.ctx && this.rainGain) {
+        const t = this.ctx.currentTime;
+        this.rainGain.gain.cancelScheduledValues(t);
+        this.rainGain.gain.setValueAtTime(this.rainGain.gain.value, t);
+        this.rainGain.gain.linearRampToValueAtTime(0.0001, t + 0.4);
+      }
+      const oldSrc = this.rainSrc;
+      setTimeout(() => {
+        try {
+          oldSrc.stop();
+        } catch (e) {}
+      }, 450);
+    } catch (e) {}
+    this.rainSrc = null;
+    this.rainGain = null;
   }
 
-  land() {
-    this.noise(0.08, 280, 0.07, 0, 1, 'lowpass');
-    this.tone(110, 0.07, 'triangle', 0.06, 0, 45);
+  // ---------- Controls ----------
+  isMuted() {
+    return this.muted;
   }
 
-  // Metallic sikka uthane ki awaaz
-  coin() {
-    const base = 1180 + Math.random() * 90;
-    this.tone(base, 0.11, 'sine', 0.1, 0);
-    this.tone(base * 1.498, 0.22, 'sine', 0.11, 0.055);
-    this.tone(base * 2.0, 0.16, 'triangle', 0.04, 0.055);
+  toggleMute() {
+    this.muted = !this.muted;
+    try {
+      localStorage.setItem('ruxy-muted', this.muted ? '1' : '0');
+    } catch (e) {}
+    if (this.muted) {
+      this._stopRainNode();
+    } else {
+      this.click();
+      if (this.rainWanted) this._startRainNode();
+    }
+    return this.muted;
   }
 
-  // Dukaan se cash collect karne ki awaaz
-  cash() {
-    this.noise(0.06, 2600, 0.045, 0, 1.8, 'highpass');
-    this.tone(880, 0.09, 'triangle', 0.09, 0.01);
-    this.tone(1320, 0.16, 'sine', 0.1, 0.06);
+  setRain(active) {
+    this.rainWanted = !!active;
+    if (this.rainWanted && !this.muted && this.ctx) {
+      this._startRainNode();
+    } else if (!this.rainWanted) {
+      this._stopRainNode();
+    }
   }
 
-  // Business kharidna / upgrade / manager hire
-  upgrade() {
-    const notes = [523.25, 659.25, 783.99, 1046.5];
-    notes.forEach((f, idx) => {
-      this.tone(f, 0.22, idx === 3 ? 'triangle' : 'sine', 0.1, idx * 0.065);
-    });
-  }
-
-  // Naya stage unlock hone par
-  stageUp() {
-    const notes = [440, 554.37, 659.25, 880, 1108.73];
-    notes.forEach((f, idx) => {
-      this.tone(f, 0.34, 'triangle', 0.12, idx * 0.08);
-    });
-  }
-
-  // Map se Direct Arrive (teleport) karne par
-  teleport() {
-    this.noise(0.26, 1200, 0.06, 0, 1.2, 'bandpass');
-    this.tone(240, 0.24, 'sine', 0.1, 0, 880);
-    this.tone(480, 0.22, 'triangle', 0.07, 0.08, 1240);
-  }
-
-  // Golden Briefcase jackpot
-  briefcase() {
-    const notes = [587.33, 739.99, 880, 1174.66, 1479.98];
-    notes.forEach((f, idx) => {
-      this.tone(f, 0.25, 'sine', 0.11, idx * 0.055);
-    });
-  }
-
-  // Mission reward claim
-  mission() {
-    this.tone(659.25, 0.14, 'triangle', 0.1, 0);
-    this.tone(880, 0.16, 'triangle', 0.1, 0.07);
-    this.tone(1318.5, 0.28, 'sine', 0.11, 0.14);
-  }
-
+  // ---------- Core Gameplay Sounds ----------
   click() {
-    this.tone(620, 0.04, 'triangle', 0.05, 0, 420);
+    this._tone(620, 0.055, 'triangle', 0.08, 0, 740);
   }
 
   error() {
-    this.tone(175, 0.14, 'sawtooth', 0.06, 0, 120);
+    this._tone(190, 0.14, 'sawtooth', 0.09, 0, 130);
+    this._tone(150, 0.14, 'sawtooth', 0.07, 0.09, 110);
+  }
+
+  step(sprinting = false) {
+    const freq = sprinting ? 240 + Math.random() * 70 : 170 + Math.random() * 50;
+    this._noiseBurst(0.045, freq, sprinting ? 0.055 : 0.032, 0, 'lowpass');
+  }
+
+  jump() {
+    this._tone(210, 0.14, 'sine', 0.1, 0, 460);
+  }
+
+  land() {
+    this._noiseBurst(0.07, 160, 0.07, 0, 'lowpass');
+  }
+
+  coin() {
+    this._tone(988, 0.09, 'sine', 0.11, 0);
+    this._tone(1318, 0.14, 'sine', 0.1, 0.055);
+  }
+
+  cash() {
+    this._tone(784, 0.08, 'triangle', 0.11, 0);
+    this._tone(1046, 0.1, 'triangle', 0.11, 0.05);
+    this._tone(1568, 0.15, 'sine', 0.09, 0.1);
+  }
+
+  // Rising pitch combo sound (Dopamine streak feedback!)
+  combo(streak = 1) {
+    const step = Math.min(streak, 18);
+    const base = 520 * Math.pow(1.055, step);
+    this._tone(base, 0.1, 'triangle', 0.11, 0, base * 1.12);
+    this._tone(base * 1.5, 0.13, 'sine', 0.08, 0.045);
+  }
+
+  upgrade() {
+    [523, 659, 784, 1046].forEach((f, i) => {
+      this._tone(f, 0.15, 'triangle', 0.11, i * 0.06);
+    });
+  }
+
+  stageUp() {
+    [440, 554, 659, 880, 1108].forEach((f, i) => {
+      this._tone(f, 0.22, 'triangle', 0.13, i * 0.085);
+    });
+  }
+
+  mission() {
+    [587, 740, 880, 1175].forEach((f, i) => {
+      this._tone(f, 0.18, 'sine', 0.12, i * 0.07);
+    });
+  }
+
+  briefcase() {
+    [660, 880, 1100, 1320, 1760].forEach((f, i) => {
+      this._tone(f, 0.16, 'sine', 0.11, i * 0.055);
+    });
+  }
+
+  teleport() {
+    this._tone(320, 0.24, 'sine', 0.11, 0, 980);
+    this._noiseBurst(0.22, 1600, 0.06, 0.02, 'bandpass');
+  }
+
+  // ---------- New Feature Sounds (Vehicles, Stocks, Spin, Delivery, Events) ----------
+  horn(kind = 'scooty') {
+    if (kind === 'cycle') {
+      // Classic Indian Cycle Tring-Tring Bell
+      this._tone(1680, 0.09, 'sine', 0.12, 0);
+      this._tone(2120, 0.1, 'sine', 0.09, 0.015);
+      this._tone(1680, 0.11, 'sine', 0.12, 0.11);
+      this._tone(2120, 0.12, 'sine', 0.09, 0.125);
+    } else if (kind === 'scooty') {
+      // Crisp Scooty Beep-Beep
+      this._tone(540, 0.12, 'sawtooth', 0.08, 0);
+      this._tone(540, 0.12, 'sawtooth', 0.08, 0.16);
+    } else if (kind === 'suv') {
+      // Deep Dual-Tone SUV Horn
+      this._tone(280, 0.26, 'sawtooth', 0.09, 0);
+      this._tone(355, 0.26, 'sawtooth', 0.08, 0);
+    } else {
+      // Sharp Sports Car Dual Horn
+      this._tone(420, 0.2, 'sawtooth', 0.085, 0);
+      this._tone(530, 0.2, 'sawtooth', 0.085, 0);
+    }
+  }
+
+  boost() {
+    this._tone(140, 0.3, 'sawtooth', 0.075, 0, 390);
+    this._noiseBurst(0.28, 950, 0.065, 0, 'bandpass');
+  }
+
+  spinTick() {
+    this._tone(880, 0.032, 'triangle', 0.085, 0, 620);
+  }
+
+  jackpot() {
+    [523, 659, 784, 1046, 1318, 1568].forEach((f, i) => {
+      this._tone(f, 0.22, 'triangle', 0.13, i * 0.07);
+    });
+  }
+
+  deliveryAlert() {
+    this._tone(740, 0.11, 'sine', 0.11, 0);
+    this._tone(988, 0.14, 'sine', 0.11, 0.12);
+    this._tone(740, 0.11, 'sine', 0.1, 0.26);
+  }
+
+  deliveryDone() {
+    [659, 880, 1175, 1318].forEach((f, i) => {
+      this._tone(f, 0.18, 'triangle', 0.12, i * 0.065);
+    });
+  }
+
+  stockBuy() {
+    this._tone(480, 0.08, 'triangle', 0.1, 0, 680);
+  }
+
+  stockSell(profit = true) {
+    if (profit) {
+      this._tone(680, 0.09, 'triangle', 0.11, 0);
+      this._tone(1020, 0.14, 'sine', 0.11, 0.07);
+    } else {
+      this._tone(340, 0.14, 'triangle', 0.09, 0, 240);
+    }
+  }
+
+  firework() {
+    this._noiseBurst(0.26, 650, 0.07, 0, 'bandpass');
+    this._tone(1200, 0.16, 'sine', 0.05, 0.04, 420);
+  }
+
+  prestige() {
+    [330, 440, 554, 659, 880, 1108, 1318].forEach((f, i) => {
+      this._tone(f, 0.28, 'triangle', 0.13, i * 0.08);
+    });
   }
 }
 

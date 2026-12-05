@@ -8,11 +8,17 @@ import {
   getEntrancePoint,
 } from './maps/mapConfig.js';
 import { buildWorld } from './maps/worldBuilder.js';
+import { createHumanCharacter } from './character/createHumanCharacter.js';
+import { createVehicleSystem } from './systems/vehicles.js';
+import { createCrowdSystem } from './systems/crowdAI.js';
+import { createWeatherAndEvents } from './systems/weatherAndEvents.js';
+import { createEconomyExtras } from './systems/economyExtras.js';
 import {
   MAXL,
   STAGES,
   BIZ,
   UPGRADES,
+  VEHICLES,
   MISSIONS,
   getBizCost,
   getBizIncome,
@@ -41,8 +47,16 @@ function defaultState() {
     pile: BIZ.map(() => 0),
     mgr: BIZ.map(() => 0),
     upg: { speed: 0, magnet: 0, profit: 0, stamina: 0 },
+    ownedVehicles: {},
+    activeVehicle: null,
+    portfolio: {},
+    daily: { streak: 0, lastClaim: 0 },
+    lastSpin: 0,
+    boostMult: 1,
+    boostEnd: 0,
+    prestigeShares: 0,
     claimed: {},
-    stats: { coins: 0, briefcases: 0 },
+    stats: { coins: 0, briefcases: 0, deliveries: 0 },
     stage: 0,
     quality: 'med',
     timeMode: 'auto',
@@ -61,6 +75,9 @@ export function createGame(host, cb) {
         ...S,
         ...raw,
         upg: { ...S.upg, ...(raw.upg || {}) },
+        ownedVehicles: { ...(raw.ownedVehicles || {}) },
+        portfolio: { ...(raw.portfolio || {}) },
+        daily: { ...S.daily, ...(raw.daily || {}) },
         claimed: { ...(raw.claimed || {}) },
         stats: { ...S.stats, ...(raw.stats || {}) },
       };
@@ -71,7 +88,26 @@ export function createGame(host, cb) {
   S.pile = BIZ.map((_, i) => S.pile[i] || 0);
   S.mgr = BIZ.map((_, i) => (S.mgr[i] ? 1 : 0));
 
-  const inc = (i) => getBizIncome(i, S.lvl[i], S.upg.profit);
+  let wiping = false;
+  function save() {
+    if (wiping) return;
+    S.t = Date.now();
+    try {
+      localStorage.setItem(SAVE_KEY, JSON.stringify(S));
+    } catch (e) {}
+  }
+
+  // Economy Extras (Stocks, Combo, Daily, Spin, Prestige)
+  const economy = createEconomyExtras(save);
+  let weatherSys = null;
+  let crowdSys = null;
+
+  const getPrestigeMult = () => 1 + (S.prestigeShares || 0) * 0.5;
+  const inc = (i) => {
+    const boostMult = economy.getActiveBoostMult(S).mult;
+    const eventMult = weatherSys ? weatherSys.getBizEventMult(BIZ[i]) : 1;
+    return getBizIncome(i, S.lvl[i], S.upg.profit, getPrestigeMult() * boostMult * eventMult);
+  };
   const totalIps = () => BIZ.reduce((acc, _, i) => acc + inc(i), 0);
   const gain = (n) => {
     if (n <= 0) return;
@@ -85,7 +121,7 @@ export function createGame(host, cb) {
     let autoEarned = 0;
     BIZ.forEach((_, i) => {
       if (!S.lvl[i]) return;
-      const earned = inc(i) * dt;
+      const earned = getBizIncome(i, S.lvl[i], S.upg.profit, getPrestigeMult()) * dt;
       if (S.mgr[i]) {
         autoEarned += earned;
       } else {
@@ -103,7 +139,6 @@ export function createGame(host, cb) {
 
   // ---------- Runtime State ----------
   let dead = false;
-  let wiping = false;
   let raf = 0;
   let T = 0;
   let uiAcc = 0;
@@ -120,8 +155,7 @@ export function createGame(host, cb) {
   let grounded = true;
   let stamina = 100;
   let sprinting = false;
-  let walkPhase = 0;
-  let prevSin = 0;
+  let wasBoosting = false;
 
   // Click-to-walk & GPS Waypoint
   let hasGoal = false;
@@ -131,11 +165,11 @@ export function createGame(host, cb) {
 
   // Camera
   let yaw = 0;
-  let pitch = 0.66;
-  let dist = 14.5;
-  let distT = 14.5;
+  let pitch = 0.56;
+  let dist = 12.2;
+  let distT = 12.2;
   let camView = 'follow';
-  let fovT = 50;
+  let fovT = 48;
 
   // Time of Day (0..24)
   let timeOfDay = 9.5;
@@ -160,7 +194,7 @@ export function createGame(host, cb) {
   const dom = renderer.domElement;
 
   const scene = new THREE.Scene();
-  const cam = new THREE.PerspectiveCamera(50, W() / H(), 0.15, 440);
+  const cam = new THREE.PerspectiveCamera(48, W() / H(), 0.15, 440);
 
   const hor = new THREE.Color('#9ec5e6');
   const top = new THREE.Color('#3b73ba');
@@ -175,7 +209,7 @@ export function createGame(host, cb) {
     pm.dispose();
   }
 
-  const hemi = new THREE.HemisphereLight(0xdceaff, 0x5c5b48, 0.52);
+  const hemi = new THREE.HemisphereLight(0xdceaff, 0x5c5b48, 0.55);
   scene.add(hemi);
 
   const sun = new THREE.DirectionalLight(0xfff1dc, 1.35);
@@ -199,8 +233,9 @@ export function createGame(host, cb) {
       }
     }
     renderer.shadowMap.enabled = q !== 'low';
+    if (crowdSys) crowdSys.setQuality(q);
+    if (weatherSys) weatherSys.setQuality(q);
   }
-  applyQuality(S.quality);
 
   // ---------- Sky Dome & Night Stars ----------
   const domeG = new THREE.SphereGeometry(290, 24, 14);
@@ -271,22 +306,13 @@ export function createGame(host, cb) {
     initialManagers: S.mgr,
   });
 
-  // ---------- Local Helpers for Character, Coins & FX ----------
+  // ---------- Local Helpers for Coins & FX ----------
   const M = (c, o = {}) =>
     new THREE.MeshStandardMaterial({ color: c, roughness: 0.84, metalness: 0.04, envMapIntensity: 0.4, ...o });
   const box = new THREE.BoxGeometry(1, 1, 1);
   const mesh = (g, m, x = 0, y = 0, z = 0) => {
     const o = new THREE.Mesh(g, m);
     o.position.set(x, y, z);
-    return o;
-  };
-  const shadow = (o, c = true, r = true) => {
-    o.traverse((m) => {
-      if (m.isMesh) {
-        m.castShadow = c;
-        m.receiveShadow = r;
-      }
-    });
     return o;
   };
   function canvasTex(w, h, draw) {
@@ -300,53 +326,62 @@ export function createGame(host, cb) {
     return t;
   }
 
-  // ---------- Raju Character ----------
-  const raju = new THREE.Group();
-  const body = new THREE.Group();
-  const shirtM = M('#7a7267');
-  const pantsM = M('#3f3d3c');
-  const skinM = M('#c68a5a', { roughness: 0.68 });
-  const accentM = M('#ffffff');
-  const hairM = M('#1a1210');
-  const shoeM = M('#1c1b1a');
-  const darkM = M('#111111');
-
-  const limb = (r, len, m, x, y, pivot) => {
-    const g = new THREE.CapsuleGeometry(r, len, 4, 10);
-    g.translate(0, -pivot, 0);
-    return mesh(g, m, x, y, 0);
-  };
-  const legL = limb(0.135, 0.56, pantsM, -0.17, 1.05, 0.42);
-  const legR = limb(0.135, 0.56, pantsM, 0.17, 1.05, 0.42);
-  const shoes = [-1, 1].map((s) => {
-    const sh = mesh(box, shoeM, 0, -0.84, 0.07);
-    sh.scale.set(0.26, 0.13, 0.42);
-    (s < 0 ? legL : legR).add(sh);
-    return sh;
-  });
-  const armL = limb(0.1, 0.52, shirtM, -0.46, 1.94, 0.3);
-  const armR = limb(0.1, 0.52, shirtM, 0.46, 1.94, 0.3);
-  const torso = mesh(new THREE.CapsuleGeometry(0.31, 0.56, 4, 12), shirtM, 0, 1.55, 0);
-  const tie = mesh(box, accentM, 0, 1.62, 0.3);
-  tie.scale.set(0.09, 0.44, 0.05);
-  const head = mesh(new THREE.SphereGeometry(0.285, 20, 14), skinM, 0, 2.27, 0);
-  const hair = mesh(new THREE.SphereGeometry(0.305, 16, 10), hairM, 0, 0.06, -0.03);
-  hair.scale.y = 0.85;
-  const eyes = [-1, 1].map((s) => mesh(new THREE.SphereGeometry(0.034, 8, 6), darkM, s * 0.1, 0.03, 0.255));
-  const stache = mesh(box, darkM, 0, -0.07, 0.27);
-  stache.scale.set(0.2, 0.028, 0.04);
-  const cap = mesh(new THREE.CylinderGeometry(0.28, 0.32, 0.2, 16), accentM, 0, 0.22, 0);
-  head.add(hair, cap, stache, ...eyes);
-  body.add(torso, tie, head, armL, armR);
-  raju.add(body, legL, legR);
-  raju.scale.setScalar(0.84);
-  scene.add(shadow(raju, true, false));
-
+  // ---------- Character, Vehicles, Crowd AI & Weather/Events ----------
+  const character = createHumanCharacter(scene);
+  const raju = character.group;
   const P = raju.position;
   P.set(0, 0, 5.8);
 
+  const vehicleSys = createVehicleSystem(scene);
+  if (S.activeVehicle && S.ownedVehicles[S.activeVehicle]) {
+    vehicleSys.spawnOrSelect(S.activeVehicle, 2.8, 7.6, 0);
+  }
+
+  const tmp = new THREE.Vector3();
+  function floatText(text, worldVec) {
+    const q = worldVec.clone().project(cam);
+    if (q.z > 1) return;
+    cb.float(text, (q.x * 0.5 + 0.5) * W(), (-q.y * 0.5 + 0.5) * H());
+  }
+
+  const parts = [];
+  const partG = new THREE.OctahedronGeometry(0.09);
+  const partM = new THREE.MeshBasicMaterial({ color: '#fde047' });
+  const tpPartM = new THREE.MeshBasicMaterial({ color: '#38bdf8' });
+
+  function burst(x, y, z, mat = partM, count = 10) {
+    for (let i = 0; i < count; i++) {
+      const m = mesh(partG, mat, x, y, z);
+      const a = Math.random() * Math.PI * 2;
+      const spd = 2.2 + Math.random() * 2.5;
+      parts.push({ m, vx: Math.cos(a) * spd, vy: 2.8 + Math.random() * 3.2, vz: Math.sin(a) * spd, l: 0.6 });
+      scene.add(m);
+    }
+  }
+
+  crowdSys = createCrowdSystem(scene, { plots, BIZ });
+  weatherSys = createWeatherAndEvents(scene, {
+    onToast: cb.toast,
+    onEventStart: () => {
+      haptic([15, 30, 15]);
+      refreshUI();
+    },
+    onDeliveryComplete: (job) => {
+      gain(job.reward);
+      S.stats.deliveries = (S.stats.deliveries || 0) + 1;
+      haptic([18, 35, 22]);
+      burst(P.x, 1.4, P.z, partM, 20);
+      floatText('+' + R(job.reward), tmp.set(P.x, 2.6, P.z));
+      cb.toast(`Delivery Complete! +${R(job.reward)} bonus mila.`);
+      save();
+      refreshUI();
+    },
+  });
+
+  applyQuality(S.quality);
+
   const blob = mesh(
-    new THREE.CircleGeometry(0.68, 18),
+    new THREE.CircleGeometry(0.54, 18),
     new THREE.MeshBasicMaterial({ color: 0, transparent: true, opacity: 0.24, depthWrite: false }),
     0,
     0.07,
@@ -388,13 +423,8 @@ export function createGame(host, cb) {
   scene.add(gpsGroup);
 
   const compassArrow = new THREE.Group();
-  const arrowCone = mesh(
-    new THREE.ConeGeometry(0.24, 0.6, 4),
-    new THREE.MeshBasicMaterial({ color: '#38bdf8' }),
-    0,
-    0.22,
-    1.55
-  );
+  const arrowConeMat = new THREE.MeshBasicMaterial({ color: '#38bdf8' });
+  const arrowCone = mesh(new THREE.ConeGeometry(0.24, 0.6, 4), arrowConeMat, 0, 0.22, 1.85);
   arrowCone.rotation.x = Math.PI / 2;
   compassArrow.add(arrowCone);
   compassArrow.visible = false;
@@ -413,22 +443,17 @@ export function createGame(host, cb) {
 
   function applyStageLook() {
     const st = STAGES[S.stage] || STAGES[0];
-    shirtM.color.set(st.shirt);
-    pantsM.color.set(S.stage >= 3 ? new THREE.Color(st.shirt).multiplyScalar(0.55) : '#3f3d3c');
-    accentM.color.set(st.accent);
-    tie.visible = S.stage >= 4;
-    cap.visible = S.stage >= 5;
-    hair.visible = !cap.visible;
-    shoes.forEach((sh) => (sh.visible = S.stage >= 1));
+    character.applyStage(S.stage, st);
+    vehicleSys.setRiderLook(st);
     setHomeTier(st.homeTier);
   }
   applyStageLook();
 
-  // ---------- Coins, Particles & Golden Briefcase ----------
+  // ---------- Coins & Golden Briefcase ----------
   const coins = [];
-  const coinG = new THREE.CylinderGeometry(0.46, 0.46, 0.13, 24);
+  const coinG = new THREE.CylinderGeometry(0.42, 0.42, 0.12, 24);
   coinG.rotateX(Math.PI / 2);
-  const faceG = new THREE.CircleGeometry(0.4, 24);
+  const faceG = new THREE.CircleGeometry(0.36, 24);
   const faceTex = canvasTex(128, 128, (ctx) => {
     const g = ctx.createRadialGradient(64, 64, 8, 64, 64, 64);
     g.addColorStop(0, '#ffe896');
@@ -449,28 +474,13 @@ export function createGame(host, cb) {
   const coinM = M('#f4be33', { metalness: 0.72, roughness: 0.25, emissive: '#6e4300', emissiveIntensity: 0.28 });
   const faceM = M('#ffffff', { map: faceTex, metalness: 0.58, roughness: 0.28, emissive: '#ffae00', emissiveMap: faceTex, emissiveIntensity: 0.2 });
 
-  const parts = [];
-  const partG = new THREE.OctahedronGeometry(0.09);
-  const partM = new THREE.MeshBasicMaterial({ color: '#fde047' });
-  const tpPartM = new THREE.MeshBasicMaterial({ color: '#38bdf8' });
-
-  function burst(x, y, z, mat = partM, count = 10) {
-    for (let i = 0; i < count; i++) {
-      const m = mesh(partG, mat, x, y, z);
-      const a = Math.random() * Math.PI * 2;
-      const spd = 2.2 + Math.random() * 2.5;
-      parts.push({ m, vx: Math.cos(a) * spd, vy: 2.8 + Math.random() * 3.2, vz: Math.sin(a) * spd, l: 0.6 });
-      scene.add(m);
-    }
-  }
-
   const isSpawnClear = (x, z) => {
     if (plots.some((o) => Math.hypot(x - o.p.x, z - o.p.z) < 6.2)) return false;
     if (colliders.some((c) => Math.hypot(x - c.x, z - c.z) < c.r + 2.0)) return false;
     return true;
   };
 
-  const coinValue = () => Math.ceil((6 + totalIps() * 2.6) * (1 + S.upg.profit * 0.25));
+  const coinValue = () => Math.ceil((6 + totalIps() * 2.6) * (1 + S.upg.profit * 0.25) * getPrestigeMult());
   function spawnCoin() {
     if (dead) return;
     for (let k = 0; k < 28; k++) {
@@ -478,11 +488,11 @@ export function createGame(host, cb) {
       const z = (Math.random() - 0.5) * 102;
       if (!isSpawnClear(x, z)) continue;
       const g = new THREE.Group();
-      const f1 = mesh(faceG, faceM, 0, 0, 0.068);
-      const f2 = mesh(faceG, faceM, 0, 0, -0.068);
+      const f1 = mesh(faceG, faceM, 0, 0, 0.062);
+      const f2 = mesh(faceG, faceM, 0, 0, -0.062);
       f2.rotation.y = Math.PI;
       g.add(mesh(coinG, coinM), f1, f2);
-      g.position.set(x, 1.0, z);
+      g.position.set(x, 0.95, z);
       g.traverse((o) => {
         if (o.isMesh) o.castShadow = true;
       });
@@ -498,8 +508,8 @@ export function createGame(host, cb) {
   let briefcaseCooldown = 26;
   const bcGroup = new THREE.Group();
   const bcBody = mesh(box, M('#f5b82e', { metalness: 0.78, roughness: 0.22, emissive: '#925c00', emissiveIntensity: 0.35 }), 0, 0.9, 0);
-  bcBody.scale.set(0.95, 0.62, 0.34);
-  const bcHandle = mesh(new THREE.TorusGeometry(0.18, 0.04, 8, 16, Math.PI), M('#1f2937', { metalness: 0.8 }), 0, 1.22, 0);
+  bcBody.scale.set(0.88, 0.58, 0.3);
+  const bcHandle = mesh(new THREE.TorusGeometry(0.16, 0.036, 8, 16, Math.PI), M('#1f2937', { metalness: 0.8 }), 0, 1.2, 0);
   const bcBeam = mesh(
     new THREE.CylinderGeometry(0.22, 0.7, 20, 12, 1, true),
     new THREE.MeshBasicMaterial({ color: '#facc15', transparent: true, opacity: 0.25, side: THREE.DoubleSide, depthWrite: false }),
@@ -537,6 +547,10 @@ export function createGame(host, cb) {
         return S.lvl[m.biz] || 0;
       case 'owned':
         return S.lvl.filter((l) => l > 0).length;
+      case 'vehicles':
+        return Object.keys(S.ownedVehicles || {}).filter((k) => S.ownedVehicles[k]).length;
+      case 'deliveries':
+        return S.stats.deliveries || 0;
       case 'managers':
         return S.mgr.filter((x) => x > 0).length;
       case 'briefcases':
@@ -550,14 +564,7 @@ export function createGame(host, cb) {
     }
   }
 
-  // ---------- Floating Text & UI Sync ----------
-  const tmp = new THREE.Vector3();
-  function floatText(text, worldVec) {
-    const q = worldVec.clone().project(cam);
-    if (q.z > 1) return;
-    cb.float(text, (q.x * 0.5 + 0.5) * W(), (-q.y * 0.5 + 0.5) * H());
-  }
-
+  // ---------- UI Sync ----------
   function refreshUI() {
     let si = 0;
     STAGES.forEach((st, idx) => {
@@ -583,13 +590,25 @@ export function createGame(host, cb) {
       return { ...m, progress, done, claimed };
     });
 
+    const curIps = totalIps();
+    const eco = economy.getSnapshot(S, curIps);
+    const wState = weatherSys.getState(P.x, P.z);
+    const drivingNow = vehicleSys.isDriving();
+    const activeVehId = vehicleSys.getActiveId();
+    const nearVeh = vehicleSys.isNearVehicle(P.x, P.z);
+    const hasAnyVehicle = Object.keys(S.ownedVehicles || {}).some((k) => S.ownedVehicles[k]);
+    const phoneBadges =
+      (eco.daily.canClaim ? 1 : 0) +
+      (eco.spin.free ? 1 : 0) +
+      (eco.prestige.canPrestige ? 1 : 0);
+
     cb.ui({
       money: S.money,
       total: S.total,
-      ips: totalIps(),
+      ips: curIps,
       stage: S.stage,
       stamina: Math.round(stamina),
-      sprinting,
+      sprinting: drivingNow ? wasBoosting : sprinting,
       uiSprint,
       grounded,
       player: { x: P.x, z: P.z, rot: raju.rotation.y, yaw },
@@ -598,14 +617,38 @@ export function createGame(host, cb) {
       quality: S.quality,
       camView,
       muted: sfx.isMuted(),
+      ownedVehicles: { ...S.ownedVehicles },
+      activeVehicle: S.activeVehicle,
+      hasAnyVehicle,
+      vehicle: {
+        driving: drivingNow,
+        activeId: activeVehId,
+        speedKmh: vehicleSys.getSpeedKmh(),
+        nearVehicle: nearVeh,
+        boosting: drivingNow && wasBoosting,
+      },
+      weather: {
+        isRaining: wState.isRaining,
+        rainIntensity: wState.rainIntensity,
+      },
+      activeEvent: wState.activeEvent,
+      activeDelivery: wState.activeDelivery,
+      stocks: eco.stocks,
+      combo: eco.combo,
+      boost: eco.boost,
+      daily: eco.daily,
+      unclaimedDaily: !!eco.daily.canClaim,
+      spin: eco.spin,
+      prestige: eco.prestige,
+      phoneBadges,
       near:
         near >= 0
           ? {
               i: near,
               L: S.lvl[near],
               cost: getBizCost(near, S.lvl[near]),
-              inc: getBizIncome(near, Math.max(1, S.lvl[near]), S.upg.profit),
-              nextInc: getBizIncome(near, S.lvl[near] + 1, S.upg.profit),
+              inc: inc(near) || getBizIncome(near, 1, S.upg.profit, getPrestigeMult()),
+              nextInc: getBizIncome(near, S.lvl[near] + 1, S.upg.profit, getPrestigeMult()),
               pile: S.pile[near],
               hasManager: !!S.mgr[near],
               managerCost: BIZ[near].managerCost,
@@ -671,10 +714,14 @@ export function createGame(host, cb) {
     const dx = P.x - o.p.x;
     const dz = P.z - o.p.z;
     const d = Math.hypot(dx, dz);
-    if (d < 4.5) {
+    if (d < 4.6) {
       const ang = d > 0.01 ? Math.atan2(dz, dx) : Math.atan2(-o.p.z, -o.p.x);
-      P.x = o.p.x + Math.cos(ang) * 4.8;
-      P.z = o.p.z + Math.sin(ang) * 4.8;
+      P.x = o.p.x + Math.cos(ang) * 4.9;
+      P.z = o.p.z + Math.sin(ang) * 4.9;
+      if (vehicleSys.isDriving()) {
+        vehicleSys.spawnOrSelect(vehicleSys.getActiveId(), P.x, P.z, raju.rotation.y);
+        vehicleSys.enter();
+      }
     }
     burst(o.p.x, 2.2, o.p.z, partM, 14);
     cb.toast(
@@ -733,12 +780,230 @@ export function createGame(host, cb) {
     gain(m.reward);
     sfx.mission();
     haptic([15, 30, 20]);
-    floatText('+' + R(m.reward), tmp.set(P.x, 3.2, P.z));
+    floatText('+' + R(m.reward), tmp.set(P.x, 2.35, P.z));
     cb.toast(`Mission complete: +${R(m.reward)}`);
     save();
     refreshUI();
   }
 
+  // ---------- Vehicle Actions (Garage, Drive, Exit, Horn) ----------
+  function resolveCollisions(vec) {
+    colliders.forEach((c) => {
+      const dx = vec.x - c.x;
+      const dz = vec.z - c.z;
+      const d = Math.hypot(dx, dz);
+      if (d < c.r + 0.6) {
+        const dd = d || 0.001;
+        vec.x = c.x + (dx / dd) * (c.r + 0.6);
+        vec.z = c.z + (dz / dd) * (c.r + 0.6);
+      }
+    });
+    plots.forEach((o, i) => {
+      if (!S.lvl[i]) return;
+      const dx = vec.x - o.p.x;
+      const dz = vec.z - o.p.z;
+      const d = Math.hypot(dx, dz);
+      if (d < 4.5) {
+        const dd = d || 0.001;
+        vec.x = o.p.x + (dx / dd) * 4.8;
+        vec.z = o.p.z + (dz / dd) * 4.8;
+      }
+    });
+  }
+
+  function buyVehicle(vehicleId) {
+    const spec = VEHICLES.find((v) => v.id === vehicleId);
+    if (!spec || S.ownedVehicles[vehicleId]) return;
+    if (S.money < spec.cost) {
+      sfx.error();
+      haptic(25);
+      return;
+    }
+    S.money -= spec.cost;
+    S.ownedVehicles[vehicleId] = 1;
+    S.activeVehicle = vehicleId;
+    const spot = { x: P.x + Math.sin(raju.rotation.y) * 2.6, z: P.z + Math.cos(raju.rotation.y) * 2.6 };
+    resolveCollisions(spot);
+    vehicleSys.spawnOrSelect(vehicleId, spot.x, spot.z, raju.rotation.y);
+    sfx.upgrade();
+    sfx.horn(vehicleId);
+    haptic([16, 30, 20]);
+    cb.toast(`${spec.name} kharid li! Drive button dabao aur city ghumo.`);
+    save();
+    refreshUI();
+  }
+
+  function callAndDriveVehicle(vehicleId = S.activeVehicle) {
+    if (!vehicleId || !S.ownedVehicles[vehicleId]) return;
+    S.activeVehicle = vehicleId;
+    const spot = { x: P.x, z: P.z };
+    resolveCollisions(spot);
+    vehicleSys.spawnOrSelect(vehicleId, spot.x, spot.z, raju.rotation.y);
+    vehicleSys.enter();
+    hasGoal = false;
+    grounded = true;
+    vy = 0;
+    P.set(spot.x, 0, spot.z);
+    raju.visible = false;
+    blob.visible = false;
+    sfx.horn(vehicleId);
+    haptic(14);
+    save();
+    refreshUI();
+  }
+
+  function enterVehicle() {
+    const id = vehicleSys.getActiveId() || S.activeVehicle;
+    if (!id || !S.ownedVehicles[id]) return;
+    if (!vehicleSys.isNearVehicle(P.x, P.z)) {
+      callAndDriveVehicle(id);
+      return;
+    }
+    vehicleSys.enter();
+    hasGoal = false;
+    grounded = true;
+    vy = 0;
+    raju.visible = false;
+    blob.visible = false;
+    sfx.click();
+    haptic(12);
+    refreshUI();
+  }
+
+  function exitVehicle() {
+    const out = vehicleSys.exit();
+    if (!out) return;
+    resolveCollisions(out);
+    P.set(out.x, 0, out.z);
+    raju.rotation.y = out.rotY;
+    vx = 0;
+    vz = 0;
+    vy = 0;
+    grounded = true;
+    raju.visible = true;
+    blob.visible = true;
+    wasBoosting = false;
+    sfx.click();
+    haptic(10);
+    refreshUI();
+  }
+
+  function toggleDrive() {
+    if (vehicleSys.isDriving()) {
+      exitVehicle();
+    } else if (S.activeVehicle && S.ownedVehicles[S.activeVehicle]) {
+      enterVehicle();
+    }
+  }
+
+  function honk(vehicleId = null) {
+    const id = vehicleId || vehicleSys.getActiveId() || S.activeVehicle || 'scooty';
+    vehicleSys.triggerHornFlash();
+    sfx.horn(id);
+    haptic(10);
+  }
+
+  // ---------- Smartphone Economy Actions (Stocks, Spin, Daily, Prestige, Delivery) ----------
+  function buyStock(stockId, qty = 1) {
+    const price = economy.getStockPrice(stockId);
+    const count = Math.max(1, Math.min(qty, Math.floor(S.money / Math.max(1, price))));
+    const totalCost = price * count;
+    if (count <= 0 || S.money < totalCost) {
+      sfx.error();
+      return;
+    }
+    S.money -= totalCost;
+    S.portfolio[stockId] = (S.portfolio[stockId] || 0) + count;
+    sfx.stockBuy();
+    haptic(10);
+    save();
+    refreshUI();
+  }
+
+  function sellStock(stockId, qty = 1) {
+    const owned = S.portfolio[stockId] || 0;
+    const count = Math.min(owned, qty);
+    if (count <= 0) return;
+    const price = economy.getStockPrice(stockId);
+    const proceeds = Math.round(price * count);
+    S.portfolio[stockId] = owned - count;
+    gain(proceeds);
+    sfx.stockSell(true);
+    haptic(12);
+    cb.toast(`Sold ${count} shares for ${R(proceeds)}`);
+    save();
+    refreshUI();
+  }
+
+  function claimDaily() {
+    const res = economy.claimDailyReward(S, totalIps());
+    if (!res) {
+      sfx.error();
+      return;
+    }
+    sfx.mission();
+    haptic([18, 30, 20]);
+    cb.toast(
+      `Day ${res.day} Reward: +${R(res.cashGain)}${res.boostSec ? ` & 2x Boost!` : ''}`
+    );
+    refreshUI();
+  }
+
+  function spinWheel() {
+    const res = economy.rollSpinPrize(S, totalIps(), () => {
+      const avail = UPGRADES.filter((u) => (S.upg[u.id] || 0) < u.max);
+      if (!avail.length) return null;
+      const pick = avail[(Math.random() * avail.length) | 0];
+      S.upg[pick.id] = (S.upg[pick.id] || 0) + 1;
+      return pick.name;
+    });
+    if (!res) {
+      sfx.error();
+      haptic(25);
+      return null;
+    }
+    // Crisp tick sounds while wheel spins, jackpot chime on finish
+    [120, 280, 460, 680, 960, 1300, 1720, 2120].forEach((ms) => {
+      setTimeout(() => {
+        if (!dead) sfx.spinTick();
+      }, ms);
+    });
+    setTimeout(() => {
+      if (dead) return;
+      sfx.jackpot();
+      haptic([20, 35, 25]);
+      cb.toast(`Lucky Spin: ${res.prize.label} (${res.summary})!`);
+      refreshUI();
+    }, 2380);
+    return res;
+  }
+
+  function doPrestige() {
+    const res = economy.executePrestige(S);
+    if (!res) {
+      sfx.error();
+      return;
+    }
+    vehicleSys.exit();
+    raju.visible = true;
+    blob.visible = true;
+    P.set(0, 0, 5.8);
+    raju.rotation.y = 0;
+    vehicleSys.spawnOrSelect('cycle', 2.8, 7.6, 0);
+    BIZ.forEach((_, i) => updatePlotVisual(i, 0, false));
+    applyStageLook();
+    waypoint = null;
+    weatherSys.cancelDelivery();
+    sfx.prestige();
+    haptic([25, 45, 30, 45, 35]);
+    burst(P.x, 1.8, P.z, partM, 24);
+    cb.toast(
+      `Empire Expanded! +${res.gainedShares} Golden Shares (${(1 + res.totalShares * 0.5).toFixed(1)}x Permanent Boost)!`
+    );
+    refreshUI();
+  }
+
+  // ---------- Teleport & GPS ----------
   function resolveTargetPoint(target) {
     if (!target) return null;
     if (target.type === 'biz') {
@@ -773,30 +1038,6 @@ export function createGame(host, cb) {
     return null;
   }
 
-  function resolveCollisions(vec) {
-    colliders.forEach((c) => {
-      const dx = vec.x - c.x;
-      const dz = vec.z - c.z;
-      const d = Math.hypot(dx, dz);
-      if (d < c.r) {
-        const dd = d || 0.001;
-        vec.x = c.x + (dx / dd) * c.r;
-        vec.z = c.z + (dz / dd) * c.r;
-      }
-    });
-    plots.forEach((o, i) => {
-      if (!S.lvl[i]) return;
-      const dx = vec.x - o.p.x;
-      const dz = vec.z - o.p.z;
-      const d = Math.hypot(dx, dz);
-      if (d < 4.2) {
-        const dd = d || 0.001;
-        vec.x = o.p.x + (dx / dd) * 4.5;
-        vec.z = o.p.z + (dz / dd) * 4.5;
-      }
-    });
-  }
-
   function teleportTo(target) {
     const dest = resolveTargetPoint(target);
     if (!dest) return;
@@ -814,6 +1055,10 @@ export function createGame(host, cb) {
     if (dest.lookX !== spot.x || dest.lookZ !== spot.z) {
       raju.rotation.y = Math.atan2(dest.lookX - spot.x, dest.lookZ - spot.z);
       yaw = raju.rotation.y + Math.PI;
+    }
+    if (vehicleSys.isDriving()) {
+      vehicleSys.spawnOrSelect(vehicleSys.getActiveId(), spot.x, spot.z, raju.rotation.y);
+      vehicleSys.enter();
     }
     tpRing.position.set(spot.x, 0.14, spot.z);
     tpAnim = 1;
@@ -839,8 +1084,12 @@ export function createGame(host, cb) {
   }
 
   function triggerJump() {
+    if (vehicleSys.isDriving()) {
+      honk();
+      return;
+    }
     if (!grounded) return;
-    vy = 9.4;
+    vy = 9.0;
     grounded = false;
     sfx.jump();
     haptic(14);
@@ -861,26 +1110,18 @@ export function createGame(host, cb) {
     const order = ['follow', 'close', 'aerial'];
     camView = order[(order.indexOf(camView) + 1) % order.length];
     if (camView === 'follow') {
-      distT = 14.5;
-      pitch = 0.66;
+      distT = 12.2;
+      pitch = 0.56;
     } else if (camView === 'close') {
-      distT = 9.2;
-      pitch = 0.42;
+      distT = 5.4;
+      pitch = 0.24;
     } else {
-      distT = 27;
-      pitch = 1.06;
+      distT = 25;
+      pitch = 1.04;
     }
     sfx.click();
     haptic(8);
     refreshUI();
-  }
-
-  function save() {
-    if (wiping) return;
-    S.t = Date.now();
-    try {
-      localStorage.setItem(SAVE_KEY, JSON.stringify(S));
-    } catch (e) {}
   }
 
   // ---------- Input Controls (Multi-Touch Orbit + Pinch-to-Zoom + Desktop Click-to-Walk) ----------
@@ -890,6 +1131,7 @@ export function createGame(host, cb) {
   const hit = new THREE.Vector3();
 
   function clickMove(cx, cy) {
+    if (vehicleSys.isDriving()) return;
     ndc.set((cx / W()) * 2 - 1, -(cy / H()) * 2 + 1);
     ray.setFromCamera(ndc, cam);
     if (!ray.ray.intersectPlane(groundPlane, hit)) return;
@@ -938,7 +1180,7 @@ export function createGame(host, cb) {
       p.y = e.clientY;
       const newDist = getPinchDistance();
       if (pinchDist > 0 && newDist > 0) {
-        distT = clamp(distT - (newDist - pinchDist) * 0.045, 8.5, 32);
+        distT = clamp(distT - (newDist - pinchDist) * 0.04, 4.2, 32);
       }
       pinchDist = newDist;
       return;
@@ -948,7 +1190,7 @@ export function createGame(host, cb) {
     p.moved = true;
     const sens = p.type === 'touch' ? 0.0072 : 0.0058;
     yaw -= (e.clientX - p.x) * sens;
-    pitch = clamp(pitch + (e.clientY - p.y) * (sens * 0.72), 0.32, 1.24);
+    pitch = clamp(pitch + (e.clientY - p.y) * (sens * 0.72), 0.16, 1.24);
     p.x = e.clientX;
     p.y = e.clientY;
   };
@@ -965,7 +1207,7 @@ export function createGame(host, cb) {
   };
 
   const onWheel = (e) => {
-    distT = clamp(distT + e.deltaY * 0.012, 8.5, 34);
+    distT = clamp(distT + e.deltaY * 0.011, 4.2, 34);
     e.preventDefault();
   };
 
@@ -985,6 +1227,16 @@ export function createGame(host, cb) {
     } else if (e.code === 'KeyE' || e.code === 'Enter') {
       act();
       e.preventDefault();
+    } else if (e.code === 'KeyF') {
+      toggleDrive();
+      e.preventDefault();
+    } else if (e.code === 'KeyH') {
+      honk();
+      e.preventDefault();
+    } else if (e.code === 'KeyR') {
+      weatherSys.toggleManualRain();
+      refreshUI();
+      e.preventDefault();
     }
   };
   const onKeyUp = (e) => {
@@ -1003,17 +1255,19 @@ export function createGame(host, cb) {
   const ro = new ResizeObserver(onResize);
   ro.observe(host);
 
-  // ---------- Day/Night Lighting ----------
+  // ---------- Day/Night & Rain Sky Lighting ----------
   const dayHor = new THREE.Color('#9ec9e8');
   const dayTop = new THREE.Color('#2f6db8');
   const sunsetHor = new THREE.Color('#e88f5a');
   const sunsetTop = new THREE.Color('#3c3568');
   const nightHor = new THREE.Color('#0f1a2d');
   const nightTop = new THREE.Color('#040814');
+  const rainHor = new THREE.Color('#475569');
+  const rainTop = new THREE.Color('#1e293b');
   const stageGrd = new THREE.Color();
   const nightGrd = new THREE.Color('#1d2b24');
 
-  function updateDayNight(dt) {
+  function updateDayNight(dt, rainIntensity) {
     if (S.timeMode === 'auto') {
       timeOfDay = (timeOfDay + dt * 0.14) % 24;
     } else if (S.timeMode === 'day') {
@@ -1033,29 +1287,32 @@ export function createGame(host, cb) {
     const st = STAGES[S.stage] || STAGES[0];
     const targetHor = dayHor.clone().lerp(new THREE.Color(st.sky), 0.35);
     targetHor.lerp(sunsetHor, sunsetAmt * 0.85).lerp(nightHor, nightFactor);
+    if (rainIntensity > 0.01) targetHor.lerp(rainHor, rainIntensity * 0.55);
 
     const targetTop = dayTop.clone().lerp(sunsetTop, sunsetAmt * 0.78).lerp(nightTop, nightFactor);
+    if (rainIntensity > 0.01) targetTop.lerp(rainTop, rainIntensity * 0.55);
 
     const f = Math.min(1, dt * 3.5);
     hor.lerp(targetHor, f);
     top.lerp(targetTop, f);
-    stageGrd.set(st.ground).lerp(nightGrd, nightFactor * 0.55);
+    stageGrd.set(st.ground).lerp(nightGrd, nightFactor * 0.55 + rainIntensity * 0.18);
     grd.lerp(stageGrd, f);
 
     scene.fog.color.copy(hor);
+    scene.fog.density = 0.0064 + rainIntensity * 0.0032;
     paintSky(false);
-    starMat.opacity = clamp((nightFactor - 0.35) * 1.4, 0, 0.92);
+    starMat.opacity = clamp((nightFactor - 0.35) * 1.4 * (1 - rainIntensity), 0, 0.92);
 
-    sun.intensity = 0.28 + dayness * 1.25;
+    sun.intensity = (0.28 + dayness * 1.25) * (1 - rainIntensity * 0.35);
     sun.color.set('#fff1dc').lerp(new THREE.Color('#ff9d57'), sunsetAmt * 0.7).lerp(new THREE.Color('#6b88bd'), nightFactor);
-    hemi.intensity = 0.26 + dayness * 0.34;
+    hemi.intensity = 0.28 + dayness * 0.34;
     sun.position.set(P.x + Math.cos(sunAngle) * 34, Math.max(12, Math.abs(elev) * 44), P.z + 18);
     sun.target.position.set(P.x, 0, P.z);
   }
 
   // ---------- Main Game Loop ----------
   paintSky(true);
-  cam.position.set(P.x, 12, P.z + 12);
+  cam.position.set(P.x, 10, P.z + 11);
   const clock = new THREE.Clock();
 
   function loop() {
@@ -1063,7 +1320,7 @@ export function createGame(host, cb) {
     const dt = Math.min(clock.getDelta(), 0.05);
     T += dt;
 
-    // 1. Movement Input
+    // 1. Movement Input Vector
     const joyMag = Math.hypot(jx, jz);
     let ix = jx + keyDown('KeyD', 'ArrowRight') - keyDown('KeyA', 'ArrowLeft');
     let iz = jz + keyDown('KeyS', 'ArrowDown') - keyDown('KeyW', 'ArrowUp');
@@ -1081,7 +1338,7 @@ export function createGame(host, cb) {
       const s = Math.sin(yaw);
       wx = ix * c + iz * s;
       wz = -ix * s + iz * c;
-    } else if (hasGoal) {
+    } else if (hasGoal && !vehicleSys.isDriving()) {
       const dx = goal.x - P.x;
       const dz = goal.z - P.z;
       const d = Math.hypot(dx, dz);
@@ -1095,15 +1352,17 @@ export function createGame(host, cb) {
       }
     }
 
-    marker.visible = hasGoal;
+    const driving = vehicleSys.isDriving();
+    marker.visible = hasGoal && !driving;
     marker.scale.setScalar(1 + Math.sin(T * 8) * 0.14);
 
-    // 2. Sprint & Stamina Physics
+    // 2. Sprint / Nitro Stamina Physics
     const joyAutoSprint = joyMag > 0.93;
-    const wantSprint = (keys['ShiftLeft'] || keys['ShiftRight'] || uiSprint || joyAutoSprint) && Math.hypot(wx, wz) > 0.15;
-    const drainRate = 22 / (1 + S.upg.stamina * 0.25);
+    const wantBoost = (keys['ShiftLeft'] || keys['ShiftRight'] || uiSprint || joyAutoSprint) && Math.hypot(wx, wz) > 0.15;
+    const drainRate = (driving ? 28 : 22) / (1 + S.upg.stamina * 0.25);
     const regenRate = 20 * (1 + S.upg.stamina * 0.25);
-    if (wantSprint && stamina > 3) {
+
+    if (wantBoost && stamina > 3) {
       sprinting = true;
       stamina = Math.max(0, stamina - drainRate * dt);
     } else {
@@ -1111,58 +1370,100 @@ export function createGame(host, cb) {
       stamina = Math.min(100, stamina + regenRate * dt);
     }
 
-    const baseSpeed = (6.8 + S.stage * 0.35) * (1 + S.upg.speed * 0.15);
-    const targetSpeed = sprinting ? baseSpeed * 1.56 : baseSpeed;
-    const accel = 1 - Math.exp(-(grounded ? 11.5 : 4.5) * dt);
-    vx += (wx * targetSpeed - vx) * accel;
-    vz += (wz * targetSpeed - vz) * accel;
-    P.x += vx * dt;
-    P.z += vz * dt;
-
-    if (!grounded || vy !== 0) {
-      vy -= 24 * dt;
-      P.y += vy * dt;
-      if (P.y <= 0) {
-        P.y = 0;
-        vy = 0;
-        grounded = true;
-        sfx.land();
+    // 3. Driving Mode vs Walking Mode
+    if (driving) {
+      const boostNow = sprinting;
+      if (boostNow && !wasBoosting) {
+        sfx.boost();
+        haptic(12);
       }
+      wasBoosting = boostNow;
+
+      const vState = vehicleSys.update(dt, T, {
+        wx,
+        wz,
+        boost: boostNow,
+        nightFactor,
+        colliders,
+        plots,
+        levels: S.lvl,
+      });
+
+      P.set(vState.x, 0, vState.z);
+      raju.rotation.y = vState.rotY;
+      raju.visible = false;
+      blob.visible = false;
+    } else {
+      wasBoosting = false;
+      raju.visible = true;
+      blob.visible = true;
+
+      // Update parked vehicle night glow
+      vehicleSys.update(dt, T, { nightFactor });
+
+      const baseSpeed = (6.6 + S.stage * 0.35) * (1 + S.upg.speed * 0.15);
+      const targetSpeed = sprinting ? baseSpeed * 1.56 : baseSpeed;
+      const accel = 1 - Math.exp(-(grounded ? 11.5 : 4.5) * dt);
+      vx += (wx * targetSpeed - vx) * accel;
+      vz += (wz * targetSpeed - vz) * accel;
+      P.x += vx * dt;
+      P.z += vz * dt;
+
+      if (!grounded || vy !== 0) {
+        vy -= 24 * dt;
+        P.y += vy * dt;
+        if (P.y <= 0) {
+          P.y = 0;
+          vy = 0;
+          grounded = true;
+          sfx.land();
+        }
+      }
+
+      P.x = clamp(P.x, -WORLD_LIMIT, WORLD_LIMIT);
+      P.z = clamp(P.z, -WORLD_LIMIT, WORLD_LIMIT);
+
+      colliders.forEach((c) => {
+        const dx = P.x - c.x;
+        const dz = P.z - c.z;
+        const d = Math.hypot(dx, dz);
+        if (d < c.r) {
+          const dd = d || 0.001;
+          P.x = c.x + (dx / dd) * c.r;
+          P.z = c.z + (dz / dd) * c.r;
+        }
+      });
+
+      const spd = Math.hypot(vx, vz);
+      if (spd > 0.45) {
+        let diff = Math.atan2(vx, vz) - raju.rotation.y;
+        diff = Math.atan2(Math.sin(diff), Math.cos(diff));
+        raju.rotation.y += diff * Math.min(1, dt * 13);
+      }
+
+      const { stepTriggered } = character.update(dt, T, {
+        speed: spd,
+        sprinting,
+        grounded,
+        vy,
+      });
+      if (stepTriggered) sfx.step(sprinting);
+
+      blob.position.set(P.x, 0.07, P.z);
+      blob.scale.setScalar(clamp(1 - P.y * 0.14, 0.45, 1));
     }
 
-    P.x = clamp(P.x, -WORLD_LIMIT, WORLD_LIMIT);
-    P.z = clamp(P.z, -WORLD_LIMIT, WORLD_LIMIT);
-
-    // Static Map Colliders (Chowk monument, Park fountain, Home)
-    colliders.forEach((c) => {
-      const dx = P.x - c.x;
-      const dz = P.z - c.z;
-      const d = Math.hypot(dx, dz);
-      if (d < c.r) {
-        const dd = d || 0.001;
-        P.x = c.x + (dx / dd) * c.r;
-        P.z = c.z + (dz / dd) * c.r;
-      }
-    });
-
-    const spd = Math.hypot(vx, vz);
-    if (spd > 0.45) {
-      let diff = Math.atan2(vx, vz) - raju.rotation.y;
-      diff = Math.atan2(Math.sin(diff), Math.cos(diff));
-      raju.rotation.y += diff * Math.min(1, dt * 13);
-    }
-
-    // 3. Plot Collision, Cash Pile & Managers
-    const magnetRange = 6.2 + S.upg.magnet * 2.6;
+    // 4. Plot Collision, Cash Pile & Managers
+    const magnetRange = (driving ? 7.6 : 6.2) + S.upg.magnet * 2.6;
     near = -1;
-    let nearestDist = 6.8;
+    let nearestDist = driving ? 7.6 : 6.8;
     plots.forEach((o, i) => {
       const dx = P.x - o.p.x;
       const dz = P.z - o.p.z;
       const d = Math.hypot(dx, dz);
 
       if (S.lvl[i] > 0) {
-        if (d < 3.85) {
+        if (!driving && d < 3.85) {
           const dd = d || 0.001;
           P.x = o.p.x + (dx / dd) * 3.85;
           P.z = o.p.z + (dz / dd) * 3.85;
@@ -1177,12 +1478,16 @@ export function createGame(host, cb) {
           if (d < magnetRange && S.pile[i] >= 1) {
             const val = Math.floor(S.pile[i]);
             S.pile[i] -= val;
-            gain(val);
-            o.acc += val;
+            const cHit = economy.registerComboHit();
+            const boostedVal = Math.ceil(val * (1 + (cHit.mult - 1) * 0.35));
+            gain(boostedVal);
+            o.acc += boostedVal;
           }
           if (o.acc > 0 && T - o.lt > 0.65) {
-            floatText('+' + R(o.acc), tmp.set(o.p.x, 3.8, o.p.z));
-            sfx.cash();
+            floatText('+' + R(o.acc), tmp.set(o.p.x, 3.6, o.p.z));
+            const cm = economy.getComboMultiplier();
+            if (cm > 1) sfx.combo(Math.round(cm * 4));
+            else sfx.cash();
             haptic(8);
             o.acc = 0;
             o.lt = T;
@@ -1199,49 +1504,32 @@ export function createGame(host, cb) {
       }
     });
 
-    // 4. Raju Animation + Footsteps
-    const amp = grounded ? Math.min(1, spd / 4.2) : 0.25;
-    walkPhase += dt * spd * (sprinting ? 1.55 : 1.4);
-    const sinW = Math.sin(walkPhase);
-    if (grounded && spd > 1.8 && ((prevSin < 0 && sinW >= 0) || (prevSin > 0 && sinW <= 0))) {
-      sfx.step(sprinting);
-    }
-    prevSin = sinW;
-
-    const swing = sinW * amp * (sprinting ? 1.05 : 0.82);
-    legL.rotation.x = grounded ? swing : 0.35;
-    legR.rotation.x = grounded ? -swing : -0.28;
-    armL.rotation.x = grounded ? -swing * 1.1 : -0.5;
-    armR.rotation.x = grounded ? swing * 1.1 : -0.5;
-    body.rotation.x = amp * (sprinting ? 0.2 : 0.1);
-    body.rotation.z = sinW * amp * 0.045;
-    body.position.y = grounded ? Math.abs(sinW) * 0.075 * amp + Math.sin(T * 2.2) * 0.008 : 0.04;
-    blob.position.set(P.x, 0.07, P.z);
-    blob.scale.setScalar(clamp(1 - P.y * 0.14, 0.45, 1));
-
-    // 5. Coins Pickup + Magnet
-    const coinPullRadius = 1.9 + S.upg.magnet * 2.1;
+    // 5. Coins Pickup + Magnet + Combo Streak Multiplier
+    const coinPullRadius = (driving ? 3.0 : 1.9) + S.upg.magnet * 2.1;
+    const pickupDist = driving ? 2.3 : 1.55;
     for (let n = coins.length - 1; n >= 0; n--) {
       const c = coins[n];
       c.rotation.y += dt * 3.1;
-      c.position.y = 1.0 + Math.sin(T * 3 + n) * 0.14;
+      c.position.y = 0.95 + Math.sin(T * 3 + n) * 0.14;
       const dx = P.x - c.position.x;
       const dz = P.z - c.position.z;
       const d = Math.hypot(dx, dz);
-      if (d < coinPullRadius && d > 1.35) {
-        c.position.x += (dx / d) * dt * (7 + S.upg.magnet * 2.5);
-        c.position.z += (dz / d) * dt * (7 + S.upg.magnet * 2.5);
+      if (d < coinPullRadius && d > pickupDist - 0.2) {
+        c.position.x += (dx / d) * dt * (8 + S.upg.magnet * 2.5);
+        c.position.z += (dz / d) * dt * (8 + S.upg.magnet * 2.5);
       }
-      if (d < 1.55) {
+      if (d < pickupDist) {
         scene.remove(c);
         coins.splice(n, 1);
-        burst(c.position.x, 1.0, c.position.z, partM, 9);
-        const val = coinValue();
+        burst(c.position.x, 0.95, c.position.z, partM, 9);
+        const hitInfo = economy.registerComboHit();
+        const val = Math.ceil(coinValue() * hitInfo.mult);
         gain(val);
         S.stats.coins = (S.stats.coins || 0) + 1;
-        sfx.coin();
+        if (hitInfo.count >= 2) sfx.combo(hitInfo.count);
+        else sfx.coin();
         haptic(9);
-        floatText('+' + R(val), tmp.set(P.x, 3.1, P.z));
+        floatText('+' + R(val), tmp.set(P.x, 2.35, P.z));
         setTimeout(spawnCoin, 2400);
       }
     }
@@ -1252,15 +1540,15 @@ export function createGame(host, cb) {
       bcBody.rotation.y += dt * 1.8;
       bcHandle.rotation.y = bcBody.rotation.y;
       bcBody.position.y = 0.95 + Math.sin(T * 3.2) * 0.18;
-      bcHandle.position.y = bcBody.position.y + 0.32;
-      if (Math.hypot(P.x - activeBriefcase.x, P.z - activeBriefcase.z) < 2.2) {
+      bcHandle.position.y = bcBody.position.y + 0.3;
+      if (Math.hypot(P.x - activeBriefcase.x, P.z - activeBriefcase.z) < (driving ? 3.0 : 2.2)) {
         const reward = activeBriefcase.reward;
         gain(reward);
         S.stats.briefcases = (S.stats.briefcases || 0) + 1;
         sfx.briefcase();
         haptic([18, 35, 25]);
         burst(activeBriefcase.x, 1.2, activeBriefcase.z, partM, 20);
-        floatText('+' + R(reward), tmp.set(P.x, 3.5, P.z));
+        floatText('+' + R(reward), tmp.set(P.x, 2.55, P.z));
         cb.toast(`Golden Briefcase mil gaya! +${R(reward)}`);
         activeBriefcase = null;
         bcGroup.visible = false;
@@ -1276,12 +1564,41 @@ export function createGame(host, cb) {
       if (briefcaseCooldown <= 0) spawnBriefcase();
     }
 
-    // 7. GPS Waypoint Beacon & Compass Arrow
+    // 7. Economy Ticks (Stocks & Combo Decay), Weather/Events & Live Crowd AI
+    economy.tickStocks(dt);
+    economy.updateCombo(dt);
+
+    const hasAnyBiz = S.lvl.some((l) => l > 0);
+    weatherSys.update(dt, T, {
+      playerPos: P,
+      currentIps: totalIps(),
+      hasAnyBusiness: hasAnyBiz,
+    });
+
+    crowdSys.update(dt, T, {
+      levels: S.lvl,
+      isRaining: weatherSys.isRaining(),
+      playerPos: P,
+      onCustomerBuy: (plotIdx, npcPos) => {
+        const tip = Math.max(2, Math.ceil(inc(plotIdx) * 1.35));
+        if (S.mgr[plotIdx]) {
+          gain(tip);
+        } else {
+          S.pile[plotIdx] = Math.min(inc(plotIdx) * 240, S.pile[plotIdx] + tip);
+        }
+        if (Math.hypot(P.x - npcPos.x, P.z - npcPos.z) < 16) {
+          floatText('+' + R(tip), tmp.set(npcPos.x, 2.1, npcPos.z));
+        }
+      },
+    });
+
+    // 8. GPS Waypoint & Active Delivery Compass Arrow
+    const wState = weatherSys.getState(P.x, P.z);
     if (waypoint) {
       const dx = waypoint.x - P.x;
       const dz = waypoint.z - P.z;
       const d = Math.hypot(dx, dz);
-      if (d < 4.2) {
+      if (d < 4.5) {
         cb.toast(`Pahunch gaye: ${waypoint.label}`);
         haptic(15);
         waypoint = null;
@@ -1291,10 +1608,19 @@ export function createGame(host, cb) {
         gpsGroup.visible = true;
         gpsGroup.position.set(waypoint.x, 0, waypoint.z);
         gpsRing.scale.setScalar(1 + Math.sin(T * 6) * 0.18);
+        arrowConeMat.color.set('#38bdf8');
         compassArrow.visible = true;
-        compassArrow.position.set(P.x, 0.15, P.z);
+        compassArrow.position.set(P.x, 0.16, P.z);
         compassArrow.rotation.y = Math.atan2(dx, dz);
       }
+    } else if (wState.activeDelivery) {
+      gpsGroup.visible = false;
+      const dx = wState.activeDelivery.x - P.x;
+      const dz = wState.activeDelivery.z - P.z;
+      arrowConeMat.color.set('#22c55e');
+      compassArrow.visible = true;
+      compassArrow.position.set(P.x, 0.16, P.z);
+      compassArrow.rotation.y = Math.atan2(dx, dz);
     } else {
       gpsGroup.visible = false;
       compassArrow.visible = false;
@@ -1306,7 +1632,7 @@ export function createGame(host, cb) {
       tpRing.scale.setScalar(1 + (1 - tpAnim) * 4.5);
     }
 
-    // 8. Burst Particles
+    // 9. Burst Particles
     for (let n = parts.length - 1; n >= 0; n--) {
       const q = parts[n];
       q.l -= dt;
@@ -1321,21 +1647,27 @@ export function createGame(host, cb) {
       }
     }
 
-    // 9. Day/Night Lighting & Modular 3D Map World Animation
-    updateDayNight(dt);
-    updateWorld(dt, T, nightFactor, hor, grd);
+    // 10. Day/Night Lighting & Modular 3D Map World Animation (with Wet Roads)
+    const rainAmt = weatherSys.getRainIntensity();
+    updateDayNight(dt, rainAmt);
+    updateWorld(dt, T, nightFactor, hor, grd, rainAmt);
 
-    // 10. Smooth Camera Follow
-    dist += (distT - dist) * Math.min(1, dt * 6);
-    fovT = sprinting ? 55 : 50;
+    // 11. Smooth Dynamic Camera Follow (Walk vs Drive)
+    const targetDist = driving ? Math.max(distT, 13.5) : distT;
+    dist += (targetDist - dist) * Math.min(1, dt * 6);
+    fovT = driving ? (wasBoosting ? 60 : 54) : sprinting ? 53 : 48;
     if (Math.abs(cam.fov - fovT) > 0.05) {
       cam.fov += (fovT - cam.fov) * Math.min(1, dt * 6);
       cam.updateProjectionMatrix();
     }
     const cp = Math.cos(pitch) * dist;
-    tmp.set(P.x + Math.sin(yaw) * cp, P.y + Math.sin(pitch) * dist + 1.2, P.z + Math.cos(yaw) * cp);
+    tmp.set(
+      P.x + Math.sin(yaw) * cp,
+      P.y + Math.sin(pitch) * dist + (driving ? 1.55 : 1.15),
+      P.z + Math.cos(yaw) * cp
+    );
     cam.position.lerp(tmp, 1 - Math.exp(-7 * dt));
-    cam.lookAt(P.x, P.y + 1.35, P.z);
+    cam.lookAt(P.x, P.y + (driving ? 1.1 : 1.28), P.z);
     dome.position.copy(cam.position);
     stars.position.copy(cam.position);
 
@@ -1352,8 +1684,8 @@ export function createGame(host, cb) {
   loop();
   cb.toast(
     coarse
-      ? 'RUXY City mein swagat hai! Left stick se chalo, Radar tap karke Direct Arrive karo.'
-      : 'RUXY City: WASD walk, Shift sprint, Space jump, E action, M city map.'
+      ? 'RUXY City mein swagat hai! Phone kholo — Garage, Stocks, Spin & Delivery sab live hain.'
+      : 'RUXY City: WASD walk/drive, Shift sprint/nitro, F vehicle, H horn, R rain, M map.'
   );
 
   return {
@@ -1361,6 +1693,30 @@ export function createGame(host, cb) {
     hireManager,
     buyUpgrade,
     claimMission,
+    buyVehicle,
+    callAndDriveVehicle,
+    enterVehicle,
+    exitVehicle,
+    toggleDrive,
+    honk,
+    buyStock,
+    sellStock,
+    claimDaily,
+    spinWheel,
+    doPrestige,
+    startDelivery(jobId) {
+      weatherSys.startDelivery(jobId, totalIps());
+      refreshUI();
+    },
+    cancelDelivery() {
+      weatherSys.cancelDelivery();
+      refreshUI();
+    },
+    toggleRain() {
+      weatherSys.toggleManualRain();
+      haptic(8);
+      refreshUI();
+    },
     teleportTo,
     setWaypoint,
     clearWaypoint() {
@@ -1404,6 +1760,7 @@ export function createGame(host, cb) {
     },
     dispose() {
       dead = true;
+      sfx.setRain(false);
       cancelAnimationFrame(raf);
       clearInterval(saveIv);
       save();
